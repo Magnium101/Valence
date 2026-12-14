@@ -67,7 +67,12 @@ const ProjectTimelineDrawer = lazy(() =>
   }))
 );
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
-import { auth, signOutUser, updateAuthDisplayName } from './lib/firebase';
+import {
+  auth,
+  consumePendingRegistrationName,
+  signOutUser,
+  updateAuthDisplayName,
+} from './lib/firebase';
 import {
   createUserProfile,
   deleteProjectCascadeFromCloud,
@@ -286,8 +291,9 @@ function ValenceApp() {
       setWorkspaceLoading(true);
       try {
         let profile = await getUserProfile(nextUser.uid);
-        const authFullName = nextUser.displayName?.trim() || '';
         const emailLower = (nextUser.email || '').trim().toLowerCase();
+        const pendingName = consumePendingRegistrationName(emailLower);
+        const authFullName = pendingName || nextUser.displayName?.trim() || '';
         const emailPrefix = emailLower.split('@')[0] || '';
 
         if (!profile) {
@@ -300,6 +306,12 @@ function ValenceApp() {
             otpVerified: true,
             tourCompleted: false,
           });
+          if (isGoogle) {
+            pendingGoogleNoticeRef.current = true;
+            setGoogleNoticeEmail(profile.email);
+            setShowGoogleNotice(true);
+            setTourOpen(false);
+          }
         } else if (
           authFullName &&
           !authFullName.includes('@') &&

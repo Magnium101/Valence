@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { sendAuthOtpApi, verifyAuthOtpApi } from '../lib/api';
 import {
+  checkEmailSignInMethods,
+  getFirebaseAuthErrorCode,
   mapFirebaseAuthError,
   registerWithEmailPassword,
   requestPasswordReset,
@@ -63,6 +65,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorAction, setErrorAction] = useState<{ label: string; onClick: () => void } | null>(
+    null
+  );
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -82,6 +87,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setOtpStep('form');
     setOtpDigits(['', '', '', '', '', '']);
     setErrorMessage(null);
+    setErrorAction(null);
     setInfoMessage(null);
   }
 
@@ -129,9 +135,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setErrorAction(null);
     setInfoMessage(null);
 
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !password) {
       setErrorMessage('Enter both your email address and password.');
       return;
@@ -153,16 +160,33 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
       onAuthenticated({ profile, isNewGoogleAccount: false });
     } catch (err) {
+      const code = getFirebaseAuthErrorCode(err);
+      if (code === 'auth/invalid-credential' || code === 'auth/user-not-found') {
+        const methods = await checkEmailSignInMethods(trimmedEmail);
+        if (methods.includes('google.com') && !methods.includes('password')) {
+          setErrorMessage(
+            'This email is registered with Google Sign-In. Use Continue with Google below to access your workspace.'
+          );
+          return;
+        }
+      }
       setErrorMessage(mapFirebaseAuthError(err));
+      if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+        setErrorAction({
+          label: 'Create an account instead',
+          onClick: () => switchMode('register'),
+        });
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
-  // --- Registration Step 1: Validate fields & send 6-digit OTP ---
+  // --- Registration Step 1: Validate fields, check existing account when available, & send 6-digit OTP ---
   const handleRegisterRequestOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setErrorAction(null);
     setInfoMessage(null);
 
     const trimmedName = fullName.trim();
@@ -187,6 +211,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     setSubmitting(true);
     try {
+      // Pre-check whether this email already has a Firebase Auth account (active when enumeration protection is disabled)
+      const existingMethods = await checkEmailSignInMethods(trimmedEmail);
+      if (existingMethods.length > 0) {
+        if (existingMethods.includes('google.com') && !existingMethods.includes('password')) {
+          setErrorMessage(
+            'This email is already registered via Google Sign-In. Click Continue with Google below to sign in.'
+          );
+        } else {
+          setErrorMessage('An account with this email is already registered.');
+          setErrorAction({
+            label: 'Switch to Sign In',
+            onClick: () => switchMode('login'),
+          });
+        }
+        return;
+      }
+
       const res = await sendAuthOtpApi(trimmedEmail, 'registration');
       if (!res.sent) {
         setErrorMessage(res.error || 'Unable to send verification code right now.');
@@ -208,6 +249,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleRegisterVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setErrorAction(null);
 
     const code = otpDigits.join('');
     if (code.length !== 6) {
@@ -236,7 +278,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       onAuthenticated({ profile, isNewGoogleAccount: false });
     } catch (err) {
-      setErrorMessage(mapFirebaseAuthError(err));
+      const errCode = getFirebaseAuthErrorCode(err);
+      if (errCode === 'auth/email-already-in-use') {
+        // Exit OTP screen so the user is never stranded after OTP consumption
+        setOtpStep('form');
+        setOtpDigits(['', '', '', '', '', '']);
+        setErrorMessage(
+          'An account with this email is already registered. Sign in with your password or use Continue with Google.'
+        );
+        setErrorAction({
+          label: 'Switch to Sign In',
+          onClick: () => switchMode('login'),
+        });
+      } else {
+        setErrorMessage(mapFirebaseAuthError(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -246,6 +302,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleForgotRequestOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setErrorAction(null);
     setInfoMessage(null);
 
     const trimmedEmail = email.trim().toLowerCase();
@@ -256,6 +313,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     setSubmitting(true);
     try {
+      const existingMethods = await checkEmailSignInMethods(trimmedEmail);
+      if (existingMethods.length > 0 && !existingMethods.includes('password')) {
+        setErrorMessage(
+          'This account uses Google Sign-In and does not have a Valence password. Return to Sign In and use Continue with Google.'
+        );
+        setErrorAction({
+          label: 'Return to Sign In',
+          onClick: () => switchMode('login'),
+        });
+        return;
+      }
+
       const res = await sendAuthOtpApi(trimmedEmail, 'password_reset');
       if (!res.sent) {
         setErrorMessage(res.error || 'Unable to send reset verification code right now.');
@@ -277,6 +346,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleForgotVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setErrorAction(null);
 
     const code = otpDigits.join('');
     if (code.length !== 6) {
@@ -296,7 +366,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       await requestPasswordReset(trimmedEmail);
       setOtpStep('reset_sent');
       setInfoMessage(
-        `OTP verified. A secure password reset link has been dispatched to ${trimmedEmail}.`
+        `OTP verified. If a password account exists for ${trimmedEmail}, a secure password reset link has been sent.`
       );
     } catch (err) {
       setErrorMessage(mapFirebaseAuthError(err));
@@ -308,6 +378,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleResendOtp = async () => {
     if (resendCooldown > 0 || submitting) return;
     setErrorMessage(null);
+    setErrorAction(null);
     const trimmedEmail = email.trim().toLowerCase();
     const purpose = mode === 'register' ? 'registration' : 'password_reset';
     setSubmitting(true);
@@ -329,6 +400,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   // --- Google Sign-In ---
   const handleGoogleAuth = async () => {
     setErrorMessage(null);
+    setErrorAction(null);
     setInfoMessage(null);
     setGoogleBusy(true);
     try {
@@ -463,7 +535,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
               className="mb-5 rounded-xl bg-red-500/[0.08] border border-red-500/25 px-3.5 py-3 flex items-start gap-2.5 text-[12.5px] text-red-200 leading-relaxed"
             >
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <span>{errorMessage}</span>
+              <div className="space-y-2 min-w-0">
+                <div>{errorMessage}</div>
+                {errorAction && (
+                  <button
+                    type="button"
+                    onClick={errorAction.onClick}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-white underline underline-offset-4 hover:text-red-100 cursor-pointer"
+                  >
+                    <span>{errorAction.label}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -800,8 +884,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <CheckCircle2 className="w-6 h-6 text-emerald-400" />
               </div>
               <p className="text-[13.5px] text-[#C8CFD9] leading-relaxed">
-                Follow the link emailed to <span className="text-white font-medium">{email}</span>{' '}
-                to choose a new password, then sign back in.
+                If a password-based account exists for{' '}
+                <span className="text-white font-medium">{email}</span>, follow the link in your
+                inbox to choose a new password. If you originally signed up with Google, use
+                Continue with Google instead.
               </p>
               <button
                 type="button"
