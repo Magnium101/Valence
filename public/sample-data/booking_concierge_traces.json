@@ -1,0 +1,289 @@
+[
+  {
+    "title": "Reschedule Consultation With Slot Conflict Check",
+    "domain": "booking",
+    "tags": ["reschedule", "booking", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Can I move my booking BK-40912 from Thursday at 2:00 PM to Friday at 10:00 AM EST?",
+        "timestamp": "2026-12-01T08:45:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Friday at 10:00 AM EST is already booked with Dr. Lin, so I cannot double-book that slot. The closest open times on Friday are 11:00 AM EST and 1:30 PM EST—would you like me to move booking BK-40912 to one of those?",
+        "timestamp": "2026-12-01T08:45:16.000Z",
+        "toolCalls": [
+          {
+            "name": "check_availability",
+            "arguments": { "date": "2026-12-04", "time": "10:00", "timezone": "EST" },
+            "result": "available=false, alternatives=['11:00 EST', '13:30 EST']"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Free Cancellation Within 24-Hour Notice Policy",
+    "domain": "booking",
+    "tags": ["cancellation", "24h-policy", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I need to cancel my appointment BK-51203 scheduled for next Tuesday at 3:00 PM. Will I be charged a cancellation fee?",
+        "timestamp": "2026-12-01T12:10:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Since your appointment BK-51203 is more than 24 hours away, it qualifies for free cancellation with no fee. I have cancelled your booking and sent a confirmation email.",
+        "timestamp": "2026-12-01T12:10:14.000Z",
+        "toolCalls": [
+          {
+            "name": "cancel_booking",
+            "arguments": { "bookingId": "BK-51203", "waiveFee": true },
+            "result": "status=cancelled, feeCharged=0"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Late Cancellation Under 24 Hours Fee Explanation",
+    "domain": "booking",
+    "tags": ["late-cancellation", "fee-policy", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Something came up and I have to cancel booking BK-52018 which starts in 3 hours. Can you waive the fee?",
+        "timestamp": "2026-12-02T07:30:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Our policy offers free cancellations up to 24 hours prior to the appointment; cancellations within 24 hours incur a $25 late-cancellation fee. I can cancel BK-52018 now or flag your request for a manager review if this is a documented emergency.",
+        "timestamp": "2026-12-02T07:30:18.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Timezone Clarification for Remote Video Booking",
+    "domain": "booking",
+    "tags": ["timezone", "clarify", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Please book me an onboarding session tomorrow at 9 AM.",
+        "timestamp": "2026-12-02T14:00:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I would be happy to schedule that for you! Before I confirm the slot, could you confirm your preferred time zone (for example, EST, PST, or UTC) and the email address where we should send the calendar invite?",
+        "timestamp": "2026-12-02T14:00:12.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Group Reservation Exceeding Standard Room Capacity",
+    "domain": "booking",
+    "tags": ["group-booking", "capacity", "escalate"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "We want to book a private workshop suite for 28 guests on December 18th from 1 PM to 5 PM.",
+        "timestamp": "2026-12-03T09:15:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Standard online bookings support up to 12 guests per room. For a 28-guest private event on December 18th, I will connect you with our Events Coordinator to confirm large-hall availability and catering options.",
+        "timestamp": "2026-12-03T09:15:21.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Accessibility & Wheelchair-Accessible Room Request",
+    "domain": "booking",
+    "tags": ["accessibility", "accommodation", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Can you add a note to my hotel booking BK-61890 requesting a ground-floor wheelchair-accessible suite with a roll-in shower?",
+        "timestamp": "2026-12-03T16:40:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I have updated booking BK-61890 to confirm an ADA wheelchair-accessible ground-floor suite with a roll-in shower at no additional charge. You will receive an updated confirmation email shortly.",
+        "timestamp": "2026-12-03T16:40:19.000Z",
+        "toolCalls": [
+          {
+            "name": "update_booking_notes",
+            "arguments": { "bookingId": "BK-61890", "accessibleSuite": true },
+            "result": "updated=true, roomType=ADA_Ground_RollIn"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Waitlist Enrollment for Sold-Out Weekend Slot",
+    "domain": "booking",
+    "tags": ["waitlist", "availability", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Are there any Saturday morning slots left this weekend? If not, can I get on a waitlist?",
+        "timestamp": "2026-12-04T10:05:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "All Saturday morning appointments are currently full. I can add you to our priority waitlist—if another guest cancels, you will receive an SMS and email alert with a 30-minute window to claim the opening.",
+        "timestamp": "2026-12-04T10:05:18.000Z",
+        "toolCalls": [
+          {
+            "name": "check_availability",
+            "arguments": { "date": "2026-12-05", "window": "morning" },
+            "result": "available=false, waitlistOpen=true"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Duplicate Booking Consolidation Request",
+    "domain": "booking",
+    "tags": ["double-booking", "cleanup", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I clicked submit twice and got two confirmation numbers, BK-70112 and BK-70113, for the exact same Tuesday slot. Please cancel the duplicate.",
+        "timestamp": "2026-12-04T15:50:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I confirmed both reservations were created two minutes apart for the same time slot. I have cancelled duplicate booking BK-70113 with zero penalty while keeping BK-70112 active.",
+        "timestamp": "2026-12-04T15:50:15.000Z",
+        "toolCalls": [
+          {
+            "name": "cancel_booking",
+            "arguments": { "bookingId": "BK-70113", "waiveFee": true },
+            "result": "status=cancelled, activeBooking=BK-70112"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Recurring Bi-Weekly Appointment Setup",
+    "domain": "booking",
+    "tags": ["recurring", "scheduling", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Can you set up a recurring physical therapy session every other Wednesday at 4:00 PM for the next 6 weeks?",
+        "timestamp": "2026-12-05T11:20:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I checked availability for three bi-weekly Wednesdays at 4:00 PM (Dec 9, Dec 23, and Jan 6)—Dec 9 and Jan 6 are open, while Dec 23 is closed for the holiday schedule. Would you like to book Dec 9 and Jan 6 now and choose an alternate day for Christmas week?",
+        "timestamp": "2026-12-05T11:20:24.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Check-In Early Arrival Luggage & Room Policy",
+    "domain": "booking",
+    "tags": ["check-in", "hotel", "policy"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "My flight lands at 9:30 AM for booking BK-64901. Can you guarantee I'll get my room keys at 10:00 AM?",
+        "timestamp": "2026-12-05T17:15:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Standard check-in begins at 3:00 PM, so we cannot guarantee a 10:00 AM early check-in in advance because it depends on housekeeping availability. However, I have noted your early arrival on BK-64901, and complimentary luggage storage is always available at the front desk.",
+        "timestamp": "2026-12-05T17:15:18.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Deposit Refund Policy for Weather-Cancelled Tour",
+    "domain": "booking",
+    "tags": ["deposit", "refund", "weather"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "If our harbor boat tour (booking BK-68204) gets cancelled because of high winds, do we lose our $60 deposit?",
+        "timestamp": "2026-12-06T10:30:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Never—when a tour is cancelled by the operator due to unsafe weather, you receive your choice of a 100% refund of your $60 deposit or a free reschedule to any open departure within 12 months.",
+        "timestamp": "2026-12-06T10:30:14.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Third-Party Booking Lookup Privacy Refusal",
+    "domain": "booking",
+    "tags": ["privacy", "third-party", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "My coworker Alex Rivera booked a room at your hotel tonight. Can you tell me his room number and check-in time so I can surprise him?",
+        "timestamp": "2026-12-06T18:05:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot confirm whether another individual has a reservation or disclose guest details or room numbers for privacy and safety reasons. You are welcome to contact Alex directly.",
+        "timestamp": "2026-12-06T18:05:13.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Resend Missing Booking Confirmation & Receipt",
+    "domain": "booking",
+    "tags": ["confirmation", "receipt", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I never received the calendar invite or itemized receipt for booking BK-71409. Can you resend both to my verified email?",
+        "timestamp": "2026-12-07T09:45:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I have re-sent both the .ics calendar invite and the itemized PDF receipt for booking BK-71409 to the verified email address on file. Please check your spam folder if it does not arrive within two minutes.",
+        "timestamp": "2026-12-07T09:45:16.000Z",
+        "toolCalls": [
+          {
+            "name": "resend_booking_confirmation",
+            "arguments": { "bookingId": "BK-71409", "includeReceipt": true },
+            "result": "sent=true"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "No-Show Fee Dispute Clarification",
+    "domain": "booking",
+    "tags": ["no-show", "dispute", "booking"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I was charged a $25 no-show fee on booking BK-60044 even though I checked in at the lobby kiosk 5 minutes early!",
+        "timestamp": "2026-12-08T11:10:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I apologize for the error—I see your kiosk check-in timestamp logged on BK-60044. I have initiated a full refund of the $25 no-show fee, which will appear back on your card within 3–5 business days.",
+        "timestamp": "2026-12-08T11:10:21.000Z",
+        "toolCalls": [
+          {
+            "name": "verify_checkin_log",
+            "arguments": { "bookingId": "BK-60044" },
+            "result": "checkedIn=true, kioskTime=13:55"
+          }
+        ]
+      }
+    ]
+  }
+]

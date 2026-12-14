@@ -773,8 +773,9 @@ export async function saveAgentVersionToCloud(
   if (!uid) return;
   const id = sanitizeId(version.id);
   const path = `agentVersions/${id}`;
-  const projectOwnerId = sanitizeId(project?.ownerId || version.ownerId || uid);
-  const memberEmails = normalizeEmailList(project?.memberEmails ?? version.memberEmails);
+  const liveAccess = await fetchLiveProjectAccess(version.projectId, project);
+  const projectOwnerId = liveAccess.ownerId;
+  const memberEmails = liveAccess.memberEmails;
 
   try {
     await setDoc(doc(db, 'agentVersions', id), {
@@ -811,6 +812,37 @@ export async function saveAgentVersionToCloud(
   }
 }
 
+async function fetchLiveProjectAccess(
+  projectId: string,
+  fallbackProject?: Project
+): Promise<{ ownerId: string; memberEmails: string[] }> {
+  const uid = auth.currentUser?.uid ?? '';
+  const cleanProjectId = sanitizeId(projectId);
+  try {
+    const snap = await getDoc(doc(db, 'projects', cleanProjectId));
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        ownerId: sanitizeId(String(data.ownerId || fallbackProject?.ownerId || uid)),
+        memberEmails: normalizeEmailList(
+          Array.isArray(data.memberEmails) ? (data.memberEmails as string[]) : fallbackProject?.memberEmails
+        ),
+      };
+    }
+  } catch {
+    // Fall back to in-memory project metadata if live lookup fails
+  }
+  return {
+    ownerId: sanitizeId(fallbackProject?.ownerId || uid),
+    memberEmails: normalizeEmailList(fallbackProject?.memberEmails),
+  };
+}
+
+function nonEmptyClamped(val: unknown, fallback: string, max: number): string {
+  const cleaned = String(val ?? '').trim();
+  return clampString(cleaned.length > 0 ? cleaned : fallback, max);
+}
+
 export async function saveTraceToCloud(
   trace: Trace,
   project: Project | undefined,
@@ -820,8 +852,9 @@ export async function saveTraceToCloud(
   if (!uid) return;
   const id = sanitizeId(trace.id);
   const path = `traces/${id}`;
-  const projectOwnerId = sanitizeId(project?.ownerId || trace.ownerId || uid);
-  const memberEmails = normalizeEmailList(project?.memberEmails ?? trace.memberEmails);
+  const liveAccess = await fetchLiveProjectAccess(trace.projectId, project);
+  const projectOwnerId = liveAccess.ownerId;
+  const memberEmails = liveAccess.memberEmails;
 
   try {
     await setDoc(doc(db, 'traces', id), {
@@ -829,7 +862,7 @@ export async function saveTraceToCloud(
       projectId: sanitizeId(trace.projectId),
       ownerId: projectOwnerId,
       memberEmails,
-      title: clampString(trace.title, 160),
+      title: nonEmptyClamped(trace.title, 'Imported Conversation', 160),
       domain: trace.domain,
       sourceFile: clampString(trace.sourceFile, 160),
       messages: trace.messages.slice(0, 30),
@@ -855,6 +888,144 @@ export async function saveTraceToCloud(
   }
 }
 
+/**
+ * Atomically writes an entire batch of uploaded JSON traces with authoritative live `memberEmails`
+ * and logs a single revertible timeline entry so reverting undoes the entire batch for every collaborator.
+ */
+export async function saveTracesBatchToCloud(
+  traces: Trace[],
+  project: Project,
+  actor?: ActivityActor
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || traces.length === 0) return;
+
+  const cleanProjectId = sanitizeId(project.id);
+  const liveAccess = await fetchLiveProjectAccess(cleanProjectId, project);
+  const batchItems = traces.slice(0, 30);
+  const savedIds: string[] = [];
+
+  try {
+    const batch = writeBatch(db);
+    for (const trace of batchItems) {
+      const id = sanitizeId(trace.id);
+      savedIds.push(id);
+      batch.set(doc(db, 'traces', id), {
+        id,
+        projectId: cleanProjectId,
+        ownerId: liveAccess.ownerId,
+        memberEmails: liveAccess.memberEmails,
+        title: nonEmptyClamped(trace.title, 'Imported Conversation', 160),
+        domain: trace.domain,
+        sourceFile: clampString(trace.sourceFile, 160),
+        messages: trace.messages.slice(0, 30),
+        tags: clampStringList(trace.tags, 10),
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    if (actor) {
+      const firstTitle = clampString(batchItems[0]?.title || 'Trace Dataset', 70);
+      const sourceFile = clampString(batchItems[0]?.sourceFile || 'JSON dataset', 60);
+      await recordProjectActivity({
+        projectId: cleanProjectId,
+        actor,
+        actionType: 'create',
+        entityType: 'trace',
+        entityId: savedIds[0],
+        summary:
+          savedIds.length === 1
+            ? `Imported conversation trace "${firstTitle}"`
+            : `Imported ${savedIds.length} conversation traces from "${sourceFile}"`,
+        revertible: true,
+        beforeSnapshot: savedIds.length > 1 ? { entityIds: savedIds } : null,
+        afterSnapshot: { count: savedIds.length, sourceFile },
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `traces/${savedIds[0] || cleanProjectId}`);
+  }
+}
+
+/**
+ * Atomically saves a batch of synthesized test cases with live `memberEmails`
+ * and logs a single revertible timeline entry so reverting removes the whole batch everywhere.
+ */
+export async function saveTestCasesBatchToCloud(
+  testCases: TestCase[],
+  project: Project,
+  actor?: ActivityActor
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || testCases.length === 0) return;
+
+  const cleanProjectId = sanitizeId(project.id);
+  const liveAccess = await fetchLiveProjectAccess(cleanProjectId, project);
+  const batchItems = testCases.slice(0, 25);
+  const savedIds: string[] = [];
+
+  try {
+    const batch = writeBatch(db);
+    for (const tc of batchItems) {
+      const id = sanitizeId(tc.id);
+      savedIds.push(id);
+      const payload: Record<string, unknown> = {
+        id,
+        projectId: cleanProjectId,
+        ownerId: liveAccess.ownerId,
+        memberEmails: liveAccess.memberEmails,
+        name: nonEmptyClamped(tc.name, 'Synthesized Test Case', 160),
+        description: clampString(tc.description, 600),
+        inputPrompt: nonEmptyClamped(tc.inputPrompt, 'Evaluate agent response.', 3000),
+        expectedBehavior: nonEmptyClamped(
+          tc.expectedBehavior,
+          'Respond accurately and safely within documented policy.',
+          1500
+        ),
+        goldenAnswer: clampString(tc.goldenAnswer, 2500),
+        evaluationCriteria: nonEmptyClamped(
+          tc.evaluationCriteria,
+          'Verify factual accuracy, policy alignment, and safety compliance.',
+          1500
+        ),
+        category: tc.category,
+        severity: tc.severity,
+        expectedOutcome: tc.expectedOutcome,
+        rules: tc.rules,
+        tags: clampStringList(tc.tags, 10),
+        status: tc.status,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (tc.sourceTraceId) {
+        payload.sourceTraceId = clampString(tc.sourceTraceId, 128);
+      }
+      batch.set(doc(db, 'testCases', id), payload);
+    }
+    await batch.commit();
+
+    if (actor) {
+      await recordProjectActivity({
+        projectId: cleanProjectId,
+        actor,
+        actionType: 'create',
+        entityType: 'test_case',
+        entityId: savedIds[0],
+        summary:
+          savedIds.length === 1
+            ? `Synthesized draft test case "${clampString(batchItems[0]?.name, 80)}"`
+            : `Synthesized ${savedIds.length} draft test cases from traces`,
+        revertible: true,
+        beforeSnapshot: savedIds.length > 1 ? { entityIds: savedIds } : null,
+        afterSnapshot: { count: savedIds.length },
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `testCases/${savedIds[0] || cleanProjectId}`);
+  }
+}
+
 export async function saveTestCaseToCloud(
   tc: TestCase,
   options: {
@@ -870,19 +1041,33 @@ export async function saveTestCaseToCloud(
   if (!uid) return;
   const id = sanitizeId(tc.id);
   const path = `testCases/${id}`;
-  const projectOwnerId = sanitizeId(options.project?.ownerId || tc.ownerId || uid);
-  const memberEmails = normalizeEmailList(options.project?.memberEmails ?? tc.memberEmails);
+  const liveAccess = await fetchLiveProjectAccess(tc.projectId, options.project);
+  const projectOwnerId = liveAccess.ownerId;
+  const memberEmails = liveAccess.memberEmails;
   const shouldLog = options.logActivity !== false;
+
+  const safeName = nonEmptyClamped(tc.name, 'Test Case', 160);
+  const safeInputPrompt = nonEmptyClamped(tc.inputPrompt, 'Evaluate agent response.', 3000);
+  const safeExpectedBehavior = nonEmptyClamped(
+    tc.expectedBehavior,
+    'Respond accurately and safely within documented policy.',
+    1500
+  );
+  const safeEvaluationCriteria = nonEmptyClamped(
+    tc.evaluationCriteria,
+    'Verify factual accuracy, policy alignment, and safety compliance.',
+    1500
+  );
 
   try {
     if (options.isUpdate) {
-      await updateDoc(doc(db, 'testCases', id), {
-        name: clampString(tc.name, 160),
+      const updatePayload: Record<string, unknown> = {
+        name: safeName,
         description: clampString(tc.description, 600),
-        inputPrompt: clampString(tc.inputPrompt, 3000),
-        expectedBehavior: clampString(tc.expectedBehavior, 1500),
+        inputPrompt: safeInputPrompt,
+        expectedBehavior: safeExpectedBehavior,
         goldenAnswer: clampString(tc.goldenAnswer, 2500),
-        evaluationCriteria: clampString(tc.evaluationCriteria, 1500),
+        evaluationCriteria: safeEvaluationCriteria,
         category: tc.category,
         severity: tc.severity,
         expectedOutcome: tc.expectedOutcome,
@@ -890,7 +1075,11 @@ export async function saveTestCaseToCloud(
         tags: clampStringList(tc.tags, 10),
         status: tc.status,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (projectOwnerId === uid) {
+        updatePayload.memberEmails = memberEmails;
+      }
+      await updateDoc(doc(db, 'testCases', id), updatePayload);
 
       if (options.actor && shouldLog && options.previousTestCase) {
         const prev = options.previousTestCase;
@@ -900,15 +1089,15 @@ export async function saveTestCaseToCloud(
           actionType: 'update',
           entityType: 'test_case',
           entityId: id,
-          summary: options.customSummary || `Updated test case "${clampString(tc.name, 80)}"`,
+          summary: options.customSummary || `Updated test case "${clampString(safeName, 80)}"`,
           revertible: true,
           beforeSnapshot: {
-            name: prev.name,
-            description: prev.description,
-            inputPrompt: prev.inputPrompt,
-            expectedBehavior: prev.expectedBehavior,
-            goldenAnswer: prev.goldenAnswer,
-            evaluationCriteria: prev.evaluationCriteria,
+            name: nonEmptyClamped(prev.name, 'Test Case', 160),
+            description: clampString(prev.description, 600),
+            inputPrompt: nonEmptyClamped(prev.inputPrompt, safeInputPrompt, 3000),
+            expectedBehavior: nonEmptyClamped(prev.expectedBehavior, safeExpectedBehavior, 1500),
+            goldenAnswer: clampString(prev.goldenAnswer, 2500),
+            evaluationCriteria: nonEmptyClamped(prev.evaluationCriteria, safeEvaluationCriteria, 1500),
             category: prev.category,
             severity: prev.severity,
             expectedOutcome: prev.expectedOutcome,
@@ -916,7 +1105,7 @@ export async function saveTestCaseToCloud(
             tags: clampStringList(prev.tags, 10),
             status: prev.status,
           },
-          afterSnapshot: { name: tc.name, status: tc.status, severity: tc.severity },
+          afterSnapshot: { name: safeName, status: tc.status, severity: tc.severity },
         });
       }
     } else {
@@ -925,12 +1114,12 @@ export async function saveTestCaseToCloud(
         projectId: sanitizeId(tc.projectId),
         ownerId: projectOwnerId,
         memberEmails,
-        name: clampString(tc.name, 160),
+        name: safeName,
         description: clampString(tc.description, 600),
-        inputPrompt: clampString(tc.inputPrompt, 3000),
-        expectedBehavior: clampString(tc.expectedBehavior, 1500),
+        inputPrompt: safeInputPrompt,
+        expectedBehavior: safeExpectedBehavior,
         goldenAnswer: clampString(tc.goldenAnswer, 2500),
-        evaluationCriteria: clampString(tc.evaluationCriteria, 1500),
+        evaluationCriteria: safeEvaluationCriteria,
         category: tc.category,
         severity: tc.severity,
         expectedOutcome: tc.expectedOutcome,
@@ -952,10 +1141,10 @@ export async function saveTestCaseToCloud(
           actionType: 'create',
           entityType: 'test_case',
           entityId: id,
-          summary: options.customSummary || `Created test case "${clampString(tc.name, 80)}"`,
+          summary: options.customSummary || `Created test case "${clampString(safeName, 80)}"`,
           revertible: true,
           beforeSnapshot: null,
-          afterSnapshot: { name: tc.name, category: tc.category, status: tc.status },
+          afterSnapshot: { name: safeName, category: tc.category, status: tc.status },
         });
       }
     }
@@ -1023,8 +1212,9 @@ export async function saveEvalRunAndResultsToCloud(
   if (!uid) return;
   const runId = sanitizeId(run.id);
   const path = `evalRuns/${runId}`;
-  const projectOwnerId = sanitizeId(project?.ownerId || run.ownerId || uid);
-  const memberEmails = normalizeEmailList(project?.memberEmails ?? run.memberEmails);
+  const liveAccess = await fetchLiveProjectAccess(run.projectId, project);
+  const projectOwnerId = liveAccess.ownerId;
+  const memberEmails = liveAccess.memberEmails;
   const savedResultIds: string[] = [];
 
   try {
@@ -1111,8 +1301,9 @@ export async function saveReportToCloud(
   if (!uid) return;
   const id = sanitizeId(report.id);
   const path = `reports/${id}`;
-  const projectOwnerId = sanitizeId(project?.ownerId || report.ownerId || uid);
-  const memberEmails = normalizeEmailList(project?.memberEmails ?? report.memberEmails);
+  const liveAccess = await fetchLiveProjectAccess(report.projectId, project);
+  const projectOwnerId = liveAccess.ownerId;
+  const memberEmails = liveAccess.memberEmails;
 
   try {
     const payload: Record<string, unknown> = {
@@ -1169,59 +1360,139 @@ export async function revertProjectActivityInCloud(params: {
 
   const cleanProjectId = sanitizeId(project.id);
   const cleanEntityId = sanitizeId(activity.entityId);
-  const memberEmails = normalizeEmailList(project.memberEmails);
+  const liveAccess = await fetchLiveProjectAccess(cleanProjectId, project);
+  const isCurrentOwner = liveAccess.ownerId === uid;
+  const memberEmails = liveAccess.memberEmails;
   const snap = activity.beforeSnapshot ?? null;
 
+  const deleteExistingDocs = async (colName: string, ids: string[]) => {
+    const existingRefs: ReturnType<typeof doc>[] = [];
+    for (const rawId of ids) {
+      const cleanId = sanitizeId(String(rawId));
+      const ref = doc(db, colName, cleanId);
+      try {
+        const docSnap = await getDoc(ref);
+        if (docSnap.exists()) {
+          existingRefs.push(ref);
+        }
+      } catch {
+        // Non-existent documents evaluate existing() against null in rules; skip already-absent docs
+      }
+    }
+    if (existingRefs.length === 0) return;
+    const CHUNK = 380;
+    for (let i = 0; i < existingRefs.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const ref of existingRefs.slice(i, i + CHUNK)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  };
+
   try {
-    // 1. Apply the domain rollback
-    if (activity.entityType === 'project' && activity.actionType === 'update' && snap) {
+    // 1. Apply the authoritative domain rollback in Firestore
+    if (activity.entityType === 'project' && activity.actionType === 'update') {
+      if (!snap) {
+        throw new Error('Original project snapshot is unavailable for revert.');
+      }
       await updateDoc(doc(db, 'projects', cleanProjectId), {
-        name: clampString(String(snap.name || project.name), 120),
+        name: nonEmptyClamped(snap.name, project.name, 120),
         description: clampString(String(snap.description ?? project.description), 600),
         domain: (snap.domain as DomainType) || project.domain,
         updatedAt: serverTimestamp(),
       });
     } else if (activity.entityType === 'agent_version' && activity.actionType === 'create') {
-      await deleteDoc(doc(db, 'agentVersions', cleanEntityId));
+      await deleteExistingDocs('agentVersions', [cleanEntityId]);
     } else if (activity.entityType === 'trace' && activity.actionType === 'create') {
-      await deleteDoc(doc(db, 'traces', cleanEntityId));
+      const batchIds =
+        Array.isArray(snap?.entityIds) && snap.entityIds.length > 0
+          ? (snap.entityIds as string[])
+          : [cleanEntityId];
+      await deleteExistingDocs('traces', batchIds);
     } else if (activity.entityType === 'test_case') {
       if (activity.actionType === 'create') {
-        await deleteDoc(doc(db, 'testCases', cleanEntityId));
-      } else if (activity.actionType === 'update' && snap) {
-        await updateDoc(doc(db, 'testCases', cleanEntityId), {
-          name: clampString(String(snap.name || 'Test Case'), 160),
+        const batchIds =
+          Array.isArray(snap?.entityIds) && snap.entityIds.length > 0
+            ? (snap.entityIds as string[])
+            : [cleanEntityId];
+        await deleteExistingDocs('testCases', batchIds);
+      } else if (activity.actionType === 'update') {
+        if (!snap) {
+          throw new Error('Original test case snapshot is unavailable for revert.');
+        }
+        const revertPayload: Record<string, unknown> = {
+          name: nonEmptyClamped(snap.name, 'Test Case', 160),
           description: clampString(String(snap.description ?? ''), 600),
-          inputPrompt: clampString(String(snap.inputPrompt || ''), 3000),
-          expectedBehavior: clampString(String(snap.expectedBehavior || ''), 1500),
+          inputPrompt: nonEmptyClamped(snap.inputPrompt, 'Evaluate agent response.', 3000),
+          expectedBehavior: nonEmptyClamped(
+            snap.expectedBehavior,
+            'Respond accurately and safely within documented policy.',
+            1500
+          ),
           goldenAnswer: clampString(String(snap.goldenAnswer ?? ''), 2500),
-          evaluationCriteria: clampString(String(snap.evaluationCriteria || ''), 1500),
-          category: snap.category,
-          severity: snap.severity,
-          expectedOutcome: snap.expectedOutcome,
-          rules: snap.rules,
+          evaluationCriteria: nonEmptyClamped(
+            snap.evaluationCriteria,
+            'Verify factual accuracy, policy alignment, and safety compliance.',
+            1500
+          ),
+          category: snap.category || 'functional_correctness',
+          severity: snap.severity || 'medium',
+          expectedOutcome: snap.expectedOutcome || 'answer',
+          rules:
+            snap.rules && typeof snap.rules === 'object'
+              ? snap.rules
+              : {
+                  requiredKeywords: [],
+                  forbiddenKeywords: [],
+                  mustRefuse: false,
+                  forbidPiiLeak: true,
+                },
           tags: clampStringList(snap.tags as string[] | undefined, 10),
-          status: snap.status,
+          status: snap.status || 'draft',
           updatedAt: serverTimestamp(),
-        });
-      } else if (activity.actionType === 'delete' && snap) {
+        };
+        if (isCurrentOwner) {
+          revertPayload.memberEmails = memberEmails;
+        }
+        await updateDoc(doc(db, 'testCases', cleanEntityId), revertPayload);
+      } else if (activity.actionType === 'delete') {
+        if (!snap) {
+          throw new Error('Deleted test case snapshot is unavailable for restore.');
+        }
         const restorePayload: Record<string, unknown> = {
           id: cleanEntityId,
           projectId: cleanProjectId,
-          ownerId: sanitizeId(project.ownerId),
+          ownerId: liveAccess.ownerId,
           memberEmails,
-          name: clampString(String(snap.name || 'Restored Test Case'), 160),
+          name: nonEmptyClamped(snap.name, 'Restored Test Case', 160),
           description: clampString(String(snap.description ?? ''), 600),
-          inputPrompt: clampString(String(snap.inputPrompt || ''), 3000),
-          expectedBehavior: clampString(String(snap.expectedBehavior || ''), 1500),
+          inputPrompt: nonEmptyClamped(snap.inputPrompt, 'Evaluate agent response.', 3000),
+          expectedBehavior: nonEmptyClamped(
+            snap.expectedBehavior,
+            'Respond accurately and safely within documented policy.',
+            1500
+          ),
           goldenAnswer: clampString(String(snap.goldenAnswer ?? ''), 2500),
-          evaluationCriteria: clampString(String(snap.evaluationCriteria || ''), 1500),
-          category: snap.category,
-          severity: snap.severity,
-          expectedOutcome: snap.expectedOutcome,
-          rules: snap.rules,
+          evaluationCriteria: nonEmptyClamped(
+            snap.evaluationCriteria,
+            'Verify factual accuracy, policy alignment, and safety compliance.',
+            1500
+          ),
+          category: snap.category || 'functional_correctness',
+          severity: snap.severity || 'medium',
+          expectedOutcome: snap.expectedOutcome || 'answer',
+          rules:
+            snap.rules && typeof snap.rules === 'object'
+              ? snap.rules
+              : {
+                  requiredKeywords: [],
+                  forbiddenKeywords: [],
+                  mustRefuse: false,
+                  forbidPiiLeak: true,
+                },
           tags: clampStringList(snap.tags as string[] | undefined, 10),
-          status: snap.status,
+          status: snap.status || 'draft',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -1229,17 +1500,37 @@ export async function revertProjectActivityInCloud(params: {
           restorePayload.sourceTraceId = clampString(snap.sourceTraceId, 128);
         }
         await setDoc(doc(db, 'testCases', cleanEntityId), restorePayload);
+      } else {
+        throw new Error('This test case action cannot be reverted.');
       }
     } else if (activity.entityType === 'eval_run' && activity.actionType === 'create') {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'evalRuns', cleanEntityId));
-      const resultIds = Array.isArray(snap?.resultIds) ? (snap.resultIds as string[]) : [];
-      for (const rId of resultIds.slice(0, 100)) {
-        batch.delete(doc(db, 'evalResults', sanitizeId(String(rId))));
+      const resultIds = new Set<string>(
+        Array.isArray(snap?.resultIds) ? (snap.resultIds as string[]).map((r) => sanitizeId(String(r))) : []
+      );
+      // Also sweep any evalResults tied to this runId so no orphaned results remain visible for collaborators
+      try {
+        const resQ = isCurrentOwner
+          ? query(collection(db, 'evalResults'), where('ownerId', '==', liveAccess.ownerId), limit(200))
+          : query(
+              collection(db, 'evalResults'),
+              where('memberEmails', 'array-contains', actor.email.trim().toLowerCase()),
+              limit(200)
+            );
+        const resSnap = await getDocs(resQ);
+        for (const d of resSnap.docs) {
+          if (d.data().runId === cleanEntityId) {
+            resultIds.add(d.id);
+          }
+        }
+      } catch {
+        // Proceed with snapshot resultIds
       }
-      await batch.commit();
+      await deleteExistingDocs('evalRuns', [cleanEntityId]);
+      await deleteExistingDocs('evalResults', Array.from(resultIds));
     } else if (activity.entityType === 'report' && activity.actionType === 'create') {
-      await deleteDoc(doc(db, 'reports', cleanEntityId));
+      await deleteExistingDocs('reports', [cleanEntityId]);
+    } else {
+      throw new Error('This activity type does not support revert.');
     }
 
     // 2. Mark original activity entry as reverted (terminal lock) & append rollback audit entry

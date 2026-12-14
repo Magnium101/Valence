@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -127,7 +127,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const isOwner = activeRole === 'owner';
   const canEdit = activeRole === 'owner' || activeRole === 'editor';
 
-  const projectVersions = agentVersions.filter((v) => v.projectId === activeProject?.id);
+  const projectVersions = useMemo(
+    () => agentVersions.filter((v) => v.projectId === activeProject?.id),
+    [agentVersions, activeProject?.id]
+  );
   const [selectedVersionId, setSelectedVersionId] = useState<string>(projectVersions[0]?.id ?? '');
 
   useEffect(() => {
@@ -143,12 +146,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   }, [openTimelineNonce, activeProject]);
 
   useEffect(() => {
+    setShowNewVersion(false);
+    setEditingMeta(false);
+  }, [activeProject?.id]);
+
+  useEffect(() => {
     setSelectedVersionId((prev) =>
       projectVersions.some((v) => v.id === prev) ? prev : projectVersions[0]?.id ?? ''
     );
-    setShowNewVersion(false);
-    setEditingMeta(false);
-  }, [activeProject?.id, projectVersions]);
+  }, [projectVersions]);
 
   const selectedVersion =
     projectVersions.find((v) => v.id === selectedVersionId) ?? projectVersions[0];

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Edit3,
@@ -55,6 +55,19 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | TestStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | TestCategory>('all');
   const [editing, setEditing] = useState<{ tc: TestCase; isNew: boolean } | null>(null);
+
+  // Reconcile open drawer if a teammate deletes or reverts the test case in real time
+  useEffect(() => {
+    setEditing((prev) => {
+      if (!prev || prev.isNew) return prev;
+      const liveTc = testCases.find((t) => t.id === prev.tc.id);
+      if (!liveTc) return null;
+      if (!canEdit && liveTc.updatedAt !== prev.tc.updatedAt) {
+        return { tc: structuredClone(liveTc), isNew: false };
+      }
+      return prev;
+    });
+  }, [testCases, canEdit]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -361,6 +374,14 @@ const TestCaseEditorDrawer: React.FC<EditorProps> = ({
   const [form, setForm] = useState<TestCase>(tc);
   const [reqKwText, setReqKwText] = useState(tc.rules.requiredKeywords.join(', '));
   const [forbKwText, setForbKwText] = useState(tc.rules.forbiddenKeywords.join(', '));
+
+  useEffect(() => {
+    if (readOnly) {
+      setForm(tc);
+      setReqKwText(tc.rules.requiredKeywords.join(', '));
+      setForbKwText(tc.rules.forbiddenKeywords.join(', '));
+    }
+  }, [tc, readOnly]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -93,13 +93,10 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == ownerIdVal;
     }
 
-    function isReadableByDocAccess(data) {
-      return data.ownerId == request.auth.uid || (
-        'memberEmails' in data &&
-        data.memberEmails is list &&
-        userEmailLower() != '' &&
-        userEmailLower() in data.memberEmails
-      );
+    // Query-provable list guard (Firestore static query analyzer requires direct `in` check without extra resource.data type predicates)
+    function canListDoc(data) {
+      return data.ownerId == request.auth.uid ||
+        (request.auth.token.email is string && request.auth.token.email.lower() in data.memberEmails);
     }
 
     function isValidStringList(listVal, maxLen) {
@@ -333,7 +330,7 @@ service cloud.firestore {
 
     match /projects/{projectId} {
       allow get: if isVerifiedAccount() && isValidId(projectId) && isProjectMemberData(existing());
-      allow list: if isVerifiedAccount() && isProjectMemberData(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(projectId) &&
         isValidProject(incoming()) &&
@@ -454,7 +451,7 @@ service cloud.firestore {
 
     match /agentVersions/{versionId} {
       allow get: if isVerifiedAccount() && isValidId(versionId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
-      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(versionId) &&
         isValidAgentVersion(incoming()) &&
@@ -487,7 +484,7 @@ service cloud.firestore {
 
     match /traces/{traceId} {
       allow get: if isVerifiedAccount() && isValidId(traceId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
-      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(traceId) &&
         isValidTrace(incoming()) &&
@@ -509,7 +506,7 @@ service cloud.firestore {
 
     match /testCases/{testCaseId} {
       allow get: if isVerifiedAccount() && isValidId(testCaseId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
-      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(testCaseId) &&
         isValidTestCase(incoming()) &&
@@ -536,6 +533,11 @@ service cloud.firestore {
           ) ||
           (
             isProjectOwner(existing().projectId) &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'memberEmails', 'updatedAt'])
+          ) ||
+          (
+            isProjectOwner(existing().projectId) &&
             incoming().updatedAt == existing().updatedAt &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
           )
@@ -545,7 +547,7 @@ service cloud.firestore {
 
     match /evalRuns/{runId} {
       allow get: if isVerifiedAccount() && isValidId(runId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
-      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(runId) &&
         isValidEvalRun(incoming()) &&
@@ -577,7 +579,7 @@ service cloud.firestore {
 
     match /evalResults/{resultId} {
       allow get: if isVerifiedAccount() && isValidId(resultId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
-      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(resultId) &&
         isValidEvalResult(incoming()) &&
@@ -599,7 +601,7 @@ service cloud.firestore {
 
     match /reports/{reportId} {
       allow get: if isVerifiedAccount() && isValidId(reportId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
-      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
+      allow list: if isVerifiedAccount() && canListDoc(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(reportId) &&
         isValidReport(incoming()) &&

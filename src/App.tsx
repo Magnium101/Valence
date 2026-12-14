@@ -39,8 +39,9 @@ import {
   saveEvalRunAndResultsToCloud,
   saveProjectToCloud,
   saveReportToCloud,
+  saveTestCasesBatchToCloud,
   saveTestCaseToCloud,
-  saveTraceToCloud,
+  saveTracesBatchToCloud,
   subscribeToProjectActivities,
   subscribeToProjectPresence,
   subscribeToUserWorkspace,
@@ -534,6 +535,22 @@ function ValenceApp() {
     [savedReports, activeProjectId]
   );
 
+  // Reconcile open forensics drawer & selected evaluation run when a teammate reverts or deletes records
+  useEffect(() => {
+    setInspectedResult((prev) => {
+      if (!prev) return null;
+      const live = evalResults.find((r) => r.id === prev.id);
+      return live ?? null;
+    });
+  }, [evalResults]);
+
+  useEffect(() => {
+    setSelectedRunId((prev) => {
+      if (!prev) return projectEvalRuns[0]?.id ?? null;
+      return projectEvalRuns.some((r) => r.id === prev) ? prev : (projectEvalRuns[0]?.id ?? null);
+    });
+  }, [projectEvalRuns]);
+
   // --- Project Scope Switch Handlers ---
 
   const handleSelectProject = (projectId: string, silent = false) => {
@@ -708,7 +725,10 @@ function ValenceApp() {
 
     saveProjectToCloud(newProject, actor)
       .then(() => saveAgentVersionToCloud(starterVersion, newProject, actor, false))
-      .catch((e) => console.error(e));
+      .catch((e) => {
+        console.error(e);
+        showToast('Failed to sync new project to cloud. Please retry.', 'error');
+      });
   };
 
   const handleUpdateProjectMetadata = async (
@@ -833,21 +853,26 @@ function ValenceApp() {
     };
     setAgentVersions((prev) => [version, ...prev]);
     showToast(`Registered ${version.agentName} ${version.versionTag}.`, 'success');
-    saveAgentVersionToCloud(version, targetProject, actor, true).catch((e) => console.error(e));
+    saveAgentVersionToCloud(version, targetProject, actor, true).catch((e) => {
+      console.error(e);
+      showToast('Failed to sync agent version to cloud.', 'error');
+    });
   };
 
   const handleImportTraces = (imported: Trace[]) => {
     if (!user || !canEditActiveProject || !activeProject) return;
     const actor = buildActorForProject(activeProject);
-    const normalized = imported.map((tr) => ({
+    const batchSlice = imported.slice(0, 30);
+    const normalized = batchSlice.map((tr) => ({
       ...tr,
       ownerId: activeProject.ownerId,
       memberEmails: activeProject.memberEmails ?? [],
     }));
     setTraces((prev) => [...normalized, ...prev]);
     showToast(`Imported ${normalized.length} validated conversation trace(s).`, 'success');
-    normalized.slice(0, 15).forEach((tr) => {
-      saveTraceToCloud(tr, activeProject, actor).catch((e) => console.error(e));
+    saveTracesBatchToCloud(normalized, activeProject, actor).catch((e) => {
+      console.error(e);
+      showToast('Failed to sync imported traces to cloud.', 'error');
     });
   };
 
@@ -862,7 +887,7 @@ function ValenceApp() {
         activeProject.ownerId,
         defaultExecutionMode
       );
-      const scoped = synthesized.map((tc) => ({
+      const scoped = synthesized.slice(0, 25).map((tc) => ({
         ...tc,
         ownerId: activeProject.ownerId,
         memberEmails: activeProject.memberEmails ?? [],
@@ -875,14 +900,7 @@ function ValenceApp() {
         }. Review before approving.`,
         'success'
       );
-      for (const tc of scoped) {
-        await saveTestCaseToCloud(tc, {
-          isUpdate: false,
-          project: activeProject,
-          actor,
-          customSummary: `Synthesized draft test case "${tc.name}" from trace`,
-        });
-      }
+      await saveTestCasesBatchToCloud(scoped, activeProject, actor);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Test synthesis failed.', 'error');
     } finally {
@@ -950,7 +968,10 @@ function ValenceApp() {
       project: activeProject,
       actor,
       previousTestCase,
-    }).catch((e) => console.error(e));
+    }).catch((e) => {
+      console.error(e);
+      showToast('Failed to sync test case changes to cloud.', 'error');
+    });
   };
 
   const handleDeleteTestCase = (id: string) => {
@@ -960,7 +981,10 @@ function ValenceApp() {
     const actor = buildActorForProject(activeProject);
     setTestCases((prev) => prev.filter((tc) => tc.id !== id));
     showToast(`Deleted test case "${target.name}".`, 'neutral');
-    deleteTestCaseFromCloud(target, actor).catch((e) => console.error(e));
+    deleteTestCaseFromCloud(target, actor).catch((e) => {
+      console.error(e);
+      showToast('Failed to delete test case from cloud.', 'error');
+    });
   };
 
   const handleApproveTestCase = (id: string) => {
@@ -981,7 +1005,10 @@ function ValenceApp() {
       actor,
       previousTestCase: target,
       customSummary: `Approved test case "${updated.name}"`,
-    }).catch((e) => console.error(e));
+    }).catch((e) => {
+      console.error(e);
+      showToast('Failed to sync test case approval to cloud.', 'error');
+    });
   };
 
   const handleRunCompleted = (run: EvalRun, results: EvalResult[]) => {
@@ -1004,9 +1031,10 @@ function ValenceApp() {
       `Run "${scopedRun.runLabel}" completed: ${scopedRun.overallScore.toFixed(1)}% (${scopedRun.passedCount} passed, ${scopedRun.failedCount} failed).`,
       scopedRun.failedCount === 0 ? 'success' : 'neutral'
     );
-    saveEvalRunAndResultsToCloud(scopedRun, scopedResults, activeProject, actor).catch((e) =>
-      console.error(e)
-    );
+    saveEvalRunAndResultsToCloud(scopedRun, scopedResults, activeProject, actor).catch((e) => {
+      console.error(e);
+      showToast('Failed to sync evaluation run to cloud.', 'error');
+    });
   };
 
   const handleSaveReport = (report: SavedReport) => {
@@ -1019,7 +1047,10 @@ function ValenceApp() {
     };
     setSavedReports((prev) => [scopedReport, ...prev]);
     showToast('Saved assurance report snapshot.', 'success');
-    saveReportToCloud(scopedReport, activeProject, actor).catch((e) => console.error(e));
+    saveReportToCloud(scopedReport, activeProject, actor).catch((e) => {
+      console.error(e);
+      showToast('Failed to sync saved report to cloud.', 'error');
+    });
   };
 
   const userInitials = useMemo(() => {

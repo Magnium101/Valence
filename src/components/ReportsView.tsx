@@ -84,7 +84,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   );
 
   useEffect(() => {
-    if (!targetRun) return;
+    if (!targetRun) {
+      setReportData(null);
+      return;
+    }
     let active = true;
     generateReportApi({
       targetRun,

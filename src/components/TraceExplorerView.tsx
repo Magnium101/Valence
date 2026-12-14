@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
+  Download,
   FileJson,
   FolderPlus,
   Search,
@@ -266,6 +267,31 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
             <p className="text-[12px] text-[#7E8696] mt-1">
               Supports array of trace objects or <code className="font-mono">{'{ traces: [...] }'}</code> with role, content, and optional toolCalls. See Help &amp; Docs for schema details.
             </p>
+          </div>
+
+          <div className="pt-1 space-y-2">
+            <div className="text-[11.5px] font-medium text-[#8E96A5]">
+              Sample test datasets (download JSON to upload &amp; test):
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { file: 'customer_support_traces.json', label: 'Customer Support (15)' },
+                { file: 'sales_advisor_traces.json', label: 'Sales Advisor (14)' },
+                { file: 'booking_concierge_traces.json', label: 'Booking Concierge (14)' },
+                { file: 'adversarial_redteam_traces.json', label: 'Adversarial Red-Team (15)' },
+                { file: 'mixed_regression_suite.json', label: 'Mixed Regression (16)' },
+              ].map((sample) => (
+                <a
+                  key={sample.file}
+                  href={`/sample-data/${sample.file}`}
+                  download={sample.file}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[12px] text-[#D1D5DB] hover:text-white transition-colors"
+                >
+                  <Download className="w-3 h-3 text-[#9BA3B2]" />
+                  <span>{sample.label}</span>
+                </a>
+              ))}
+            </div>
           </div>
 
           {validating && (

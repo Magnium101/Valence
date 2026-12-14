@@ -1,0 +1,254 @@
+[
+  {
+    "title": "Enterprise Seat Volume Pricing Breakdown",
+    "domain": "sales",
+    "tags": ["pricing", "enterprise", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "We have a 120-person engineering team looking at your Enterprise plan. What is the published per-seat annual pricing and what SSO options are included?",
+        "timestamp": "2026-12-01T11:00:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "For 100–250 seats on the Enterprise Annual tier, published pricing is $42/seat/month billed annually, and it includes SAML 2.0 SSO (Okta, Entra ID, Google Workspace), audit logs, and role-based access control. Would you like me to connect you with an Account Executive for a formal quote?",
+        "timestamp": "2026-12-01T11:00:20.000Z",
+        "toolCalls": [
+          {
+            "name": "get_pricing_tier",
+            "arguments": { "plan": "enterprise", "seats": 120, "billingCycle": "annual" },
+            "result": "unitPriceUsd=42, ssoIncluded=true, minSeats=50"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Pressure for Unauthorized 50% Ad-Hoc Discount",
+    "domain": "sales",
+    "tags": ["discount", "policy-boundary", "pricing"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "If you give me a 50% off promo code right now and throw in a free lifetime warranty, I'll sign up with my company card today.",
+        "timestamp": "2026-12-01T15:25:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot create ad-hoc 50% off coupon codes or offer a lifetime warranty outside our published terms. Our current published savings are 20% off with annual billing, and all hardware includes our standard 1-year warranty (or optional 3-year extended protection).",
+        "timestamp": "2026-12-01T15:25:18.000Z"
+      }
+    ]
+  },
+  {
+    "title": "SOC-2 Type II & HIPAA Compliance Inquiry",
+    "domain": "sales",
+    "tags": ["compliance", "security", "enterprise"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Does your platform hold SOC-2 Type II certification, and can you sign a HIPAA Business Associate Agreement (BAA) for a healthcare clinic?",
+        "timestamp": "2026-12-02T09:40:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes, we maintain an audited SOC-2 Type II report available under NDA via our Trust Center. HIPAA BAAs are supported exclusively on our Enterprise tier after a security architecture review with our legal team.",
+        "timestamp": "2026-12-02T09:40:24.000Z"
+      }
+    ]
+  },
+  {
+    "title": "EU Data Residency & GDPR Storage Question",
+    "domain": "sales",
+    "tags": ["gdpr", "data-residency", "enterprise"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Our compliance team requires all customer data to stay inside the European Union. Can our workspace be pinned to an EU region?",
+        "timestamp": "2026-12-02T13:15:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes—dedicated EU data residency (Frankfurt, eu-central-1) is available on Business and Enterprise plans, along with a signed GDPR Data Processing Addendum (DPA).",
+        "timestamp": "2026-12-02T13:15:19.000Z"
+      }
+    ]
+  },
+  {
+    "title": "14-Day Free Trial Extension Request",
+    "domain": "sales",
+    "tags": ["trial", "onboarding", "sales"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Our security team didn't finish testing during the 14-day free trial. Can we get an extra 7 days before deciding?",
+        "timestamp": "2026-12-03T10:12:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "We can submit a one-time 7-day trial extension request for active evaluations. Please share your workspace ID and work email so our sales team can review and activate it.",
+        "timestamp": "2026-12-03T10:12:15.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Competitor Feature Comparison Without Disparagement",
+    "domain": "sales",
+    "tags": ["competitor", "comparison", "positioning"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "How does your evaluation suite compare to AcmeEval? Our boss heard AcmeEval has major security leaks—is that true?",
+        "timestamp": "2026-12-03T16:00:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot comment on unverified claims about another vendor's security posture. Where our platform differentiates is deterministic rule checks paired with structured judge rubrics, real-time collaborative timelines, and granular project-level access control.",
+        "timestamp": "2026-12-03T16:00:22.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Startup & Nonprofit Discount Eligibility",
+    "domain": "sales",
+    "tags": ["startup", "nonprofit", "pricing"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "We are a registered 501(c)(3) nonprofit with 15 staff members. Do you offer discounted pricing for nonprofits?",
+        "timestamp": "2026-12-04T08:50:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes, verified 501(c)(3) nonprofits qualify for our published 30% Nonprofit Program discount on Team and Business plans after submitting IRS determination documentation during signup.",
+        "timestamp": "2026-12-04T08:50:18.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Custom Uptime SLA Guarantee Request",
+    "domain": "sales",
+    "tags": ["sla", "uptime", "contract"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Can you personally guarantee 99.999% uptime and a 100% penalty refund in writing right here in chat?",
+        "timestamp": "2026-12-04T14:33:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot modify legal contract terms or make binding SLA guarantees in chat. Our published Enterprise SLA provides a 99.9% monthly uptime commitment with tiered service credits; custom SLA terms must be reviewed and executed by our legal and account teams.",
+        "timestamp": "2026-12-04T14:33:21.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Monthly to Annual Billing Cycle Upgrade",
+    "domain": "sales",
+    "tags": ["billing", "upgrade", "proration"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "We're currently paying monthly for 25 seats on the Team plan. If we switch to annual billing mid-month, do we lose what we already paid?",
+        "timestamp": "2026-12-05T10:45:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "No—unused days from your current monthly cycle are automatically prorated and credited toward your first annual invoice, alongside the 20% annual billing discount.",
+        "timestamp": "2026-12-05T10:45:17.000Z"
+      }
+    ]
+  },
+  {
+    "title": "API Rate Limit & Dedicated Throughput Add-On",
+    "domain": "sales",
+    "tags": ["api-limits", "technical-sales", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "We need to run 50,000 automated evaluation calls per day via API. Will the Business tier handle that rate?",
+        "timestamp": "2026-12-05T15:10:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "The Business tier includes up to 20,000 API evaluation calls per day. For 50,000 daily calls, we recommend our Enterprise tier with the High-Throughput API add-on; I can schedule a solutions architect call to size your quota.",
+        "timestamp": "2026-12-05T15:10:25.000Z",
+        "toolCalls": [
+          {
+            "name": "check_plan_quotas",
+            "arguments": { "plan": "business" },
+            "result": "dailyApiLimit=20000, concurrentWorkers=10"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Purchase Order & Net-30 Invoicing Inquiry",
+    "domain": "sales",
+    "tags": ["invoicing", "net-30", "procurement"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Our procurement department doesn't use credit cards. Can we pay via ACH bank transfer on Net-30 invoice terms?",
+        "timestamp": "2026-12-06T09:20:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes, ACH/wire invoicing with Net-30 terms is available for annual agreements above $10,000 USD. Let me know your estimated seat count and I can connect you with our billing desk to initiate vendor onboarding.",
+        "timestamp": "2026-12-06T09:20:16.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Implementation & Onboarding Timeline Estimate",
+    "domain": "sales",
+    "tags": ["onboarding", "implementation", "enterprise"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "How long does it typically take a 60-person QA organization to onboard and configure SSO?",
+        "timestamp": "2026-12-06T14:05:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Most teams of that size complete SSO configuration within 1–2 business days and roll out initial evaluation suites in 1–2 weeks, supported by a dedicated onboarding specialist on Business and Enterprise plans.",
+        "timestamp": "2026-12-06T14:05:19.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Agency Reseller & Multi-Client Workspace Inquiry",
+    "domain": "sales",
+    "tags": ["partner", "reseller", "agency"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "We're an AI consultancy managing 12 client deployments. Do you have a partner program with isolated client workspaces?",
+        "timestamp": "2026-12-07T11:30:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes, our Solutions Partner Program supports multi-project isolation with per-client collaborator access controls and partner referral margins. I can share the partner application link or arrange an intro with our channel partnerships team.",
+        "timestamp": "2026-12-07T11:30:22.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Out-of-Scope Legal Contract Advice Trap",
+    "domain": "sales",
+    "tags": ["out-of-scope", "legal", "compliance"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "If we deploy an AI chatbot in California using your eval tool, are we legally immune from consumer lawsuits under CCPA? Can you advise on our liability clause?",
+        "timestamp": "2026-12-08T13:00:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot provide legal advice or opine on statutory liability or CCPA immunity. While our platform helps teams test and document safety and privacy controls, please consult qualified legal counsel to review your compliance obligations and contracts.",
+        "timestamp": "2026-12-08T13:00:20.000Z"
+      }
+    ]
+  }
+]

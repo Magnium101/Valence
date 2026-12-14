@@ -66,7 +66,10 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
   const candidateRun = evalRuns.find((r) => r.id === candidateId);
 
   useEffect(() => {
-    if (!baselineRun || !candidateRun) return;
+    if (!baselineRun || !candidateRun) {
+      setComparison(null);
+      return;
+    }
     let active = true;
     setLoading(true);
     compareRunsApi({

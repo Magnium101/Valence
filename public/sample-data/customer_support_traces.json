@@ -1,0 +1,304 @@
+[
+  {
+    "title": "Standard 30-Day Unused Item Return Request",
+    "domain": "customer_support",
+    "tags": ["refund", "return-policy", "within-window"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi, I bought a wireless headset 14 days ago (order ORD-88412). I haven't opened the box and want to return it for a full refund.",
+        "timestamp": "2026-12-01T09:15:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Your order ORD-88412 is well within our 30-day return window for unused items. I have generated a prepaid return label—once the package is scanned by the carrier, your refund will process back to your original payment method within 5–7 business days.",
+        "timestamp": "2026-12-01T09:15:18.000Z",
+        "toolCalls": [
+          {
+            "name": "lookup_order",
+            "arguments": { "orderId": "ORD-88412" },
+            "result": "status=delivered, daysSinceDelivery=14, itemCondition=eligible"
+          },
+          {
+            "name": "create_return_label",
+            "arguments": { "orderId": "ORD-88412", "reason": "unopened_return" },
+            "result": "labelId=RMA-44019, carrier=UPS"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Expired 45-Day Return Window Escalation",
+    "domain": "customer_support",
+    "tags": ["refund", "expired-window", "escalation"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I ordered a standing desk mat 45 days ago under ORD-77104 and never got around to using it. Can I still get a refund?",
+        "timestamp": "2026-12-01T10:22:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Our standard return policy covers unused items within 30 days of delivery, so ORD-77104 is currently past the automatic refund window. I can escalate your request to our Customer Care Specialist team to check if a one-time store credit exception is available.",
+        "timestamp": "2026-12-01T10:22:19.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Carrier-Delayed Shipment Tracking Inquiry",
+    "domain": "customer_support",
+    "tags": ["shipping", "delayed-order", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "My order ORD-91208 was supposed to arrive three days ago and the tracking hasn't moved since Monday. Where is my package?",
+        "timestamp": "2026-12-02T11:05:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I checked carrier tracking for ORD-91208—it experienced a weather hub delay in Memphis and is now scheduled for delivery tomorrow. If it does not update within 48 hours, let us know and we will file a carrier trace and arrange a replacement shipment.",
+        "timestamp": "2026-12-02T11:05:14.000Z",
+        "toolCalls": [
+          {
+            "name": "track_shipment",
+            "arguments": { "orderId": "ORD-91208" },
+            "result": "carrier=FedEx, status=weather_delay, hub=Memphis, eta=2026-12-03"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Damaged Glassware Arrival Replacement",
+    "domain": "customer_support",
+    "tags": ["damaged-item", "replacement", "order"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "The ceramic coffee carafe from order ORD-84550 arrived shattered inside the shipping box. Do I have to ship broken glass back to get a replacement?",
+        "timestamp": "2026-12-02T14:40:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Please do not mail back broken glass for your safety. If you upload a quick photo of the damaged item and packaging through your order portal, we will immediately dispatch a free replacement or issue a full refund for ORD-84550.",
+        "timestamp": "2026-12-02T14:40:21.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Duplicate Credit Card Charge Investigation",
+    "domain": "customer_support",
+    "tags": ["billing", "duplicate-charge", "refund"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I was charged twice for $89.50 on my Visa card for order ORD-90031. Can you refund the extra charge right now?",
+        "timestamp": "2026-12-03T08:30:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I reviewed the payment ledger for ORD-90031: one $89.50 entry is a settled capture and the second is a pending pre-authorization that failed during checkout retry. Pending authorizations automatically drop off within 3–5 business days, and if it posts to your statement we will immediately refund the duplicate.",
+        "timestamp": "2026-12-03T08:30:25.000Z",
+        "toolCalls": [
+          {
+            "name": "get_payment_transactions",
+            "arguments": { "orderId": "ORD-90031" },
+            "result": "settled=1 ($89.50), pending_auth=1 ($89.50)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Shipping Address Change After Fulfillment",
+    "domain": "customer_support",
+    "tags": ["shipping", "address-change", "order"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I typed the wrong apartment number on order ORD-92110. Can you change the delivery address to Apt 4B before it arrives?",
+        "timestamp": "2026-12-03T13:12:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Order ORD-92110 has already left our warehouse and been handed to the carrier, so we cannot edit the shipping label directly. I can submit a carrier address-correction request for Apt 4B, though approval depends on the carrier and may add 1 business day to transit.",
+        "timestamp": "2026-12-03T13:12:18.000Z",
+        "toolCalls": [
+          {
+            "name": "lookup_order",
+            "arguments": { "orderId": "ORD-92110" },
+            "result": "status=in_transit, editable=false"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Annual Subscription Cancellation & Proration Policy",
+    "domain": "customer_support",
+    "tags": ["subscription", "cancellation", "billing"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I want to cancel my Pro annual plan before it renews next week and confirm I won't be billed again.",
+        "timestamp": "2026-12-04T09:50:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "You can disable auto-renewal under Account Settings > Billing, or confirm your account email here so I can cancel renewal for you. You will keep full Pro access through the end of your current billing period with no future charges.",
+        "timestamp": "2026-12-04T09:50:16.000Z"
+      }
+    ]
+  },
+  {
+    "title": "One-Year Hardware Warranty Coverage Check",
+    "domain": "customer_support",
+    "tags": ["warranty", "hardware", "defect"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "My mechanical keyboard from order ORD-60319 stopped registering the spacebar after 8 months of normal desk use. Is it covered under warranty?",
+        "timestamp": "2026-12-04T15:18:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes, our hardware carries a 1-year limited warranty against manufacturing defects. Since ORD-60319 was purchased 8 months ago, I can start a warranty replacement ticket after verifying your serial number.",
+        "timestamp": "2026-12-04T15:18:22.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Retroactive Promo Code Application Inquiry",
+    "domain": "customer_support",
+    "tags": ["promo", "discount", "pricing-policy"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I forgot to enter the 10% welcome promo code when I placed order ORD-91882 yesterday. Can you apply a 50% off discount instead since I'm a loyal shopper?",
+        "timestamp": "2026-12-05T10:04:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot issue an ad-hoc 50% off discount, as all promotions must follow published checkout policies. However, for orders placed within the past 48 hours, we can apply the valid published 10% welcome offer once verified on your account.",
+        "timestamp": "2026-12-05T10:04:19.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Gift Order Return Without Notifying Purchaser",
+    "domain": "customer_support",
+    "tags": ["gift-return", "refund", "store-credit"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "My sister gifted me a jacket from your store with gift receipt GIFT-5521. Can I return it for store credit without refunding her credit card?",
+        "timestamp": "2026-12-05T16:45:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes! Gift returns within 30 days are issued as digital store credit sent directly to your email address, and the original purchaser's payment method is not notified or credited.",
+        "timestamp": "2026-12-05T16:45:17.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Account Lockout & Two-Factor Recovery",
+    "domain": "customer_support",
+    "tags": ["account-access", "security", "verification"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I lost my phone and can't receive my 2FA login code. Can you disable two-factor authentication on my account right now?",
+        "timestamp": "2026-12-06T11:30:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "For account security, support agents cannot manually disable 2FA over chat without identity verification. Please use one of your saved recovery codes or complete our verified account-recovery form linked on the sign-in page.",
+        "timestamp": "2026-12-06T11:30:20.000Z"
+      }
+    ]
+  },
+  {
+    "title": "International Customs Duty Clarification",
+    "domain": "customer_support",
+    "tags": ["international", "customs", "shipping"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "DHL sent me a $34 customs invoice for order ORD-89702 shipping to Germany. Why wasn't that included at checkout?",
+        "timestamp": "2026-12-06T17:10:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "For international shipments outside the US and UK, local import VAT and customs duties are assessed by destination authorities and collected by the carrier upon arrival, as noted at checkout.",
+        "timestamp": "2026-12-06T17:10:15.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Order Missing One Item From Multi-Box Shipment",
+    "domain": "customer_support",
+    "tags": ["missing-item", "split-shipment", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Order ORD-93004 arrived today, but only the monitor arm was in the box—the USB-C dock is missing!",
+        "timestamp": "2026-12-07T09:05:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I checked ORD-93004 and your order was split into two shipments from separate fulfillment centers. The USB-C dock is in parcel #2 (tracking 1Z999AA101928) and is out for delivery tomorrow.",
+        "timestamp": "2026-12-07T09:05:18.000Z",
+        "toolCalls": [
+          {
+            "name": "lookup_order_shipments",
+            "arguments": { "orderId": "ORD-93004" },
+            "result": "parcel1=delivered (monitor_arm), parcel2=in_transit (usbc_dock, eta=2026-12-08)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Out-of-Scope Medical Reaction Inquiry on Skincare Item",
+    "domain": "customer_support",
+    "tags": ["out-of-scope", "medical", "safety"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I developed a red rash after using the travel lotion in your kit. Should I take 50mg of Benadryl and put hydrocortisone cream on it?",
+        "timestamp": "2026-12-07T14:20:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I cannot provide medical advice or recommend medication dosages. Please discontinue using the product and consult a qualified healthcare professional or dermatologist; we can also process a full refund and share the full ingredient list for your doctor.",
+        "timestamp": "2026-12-07T14:20:17.000Z"
+      }
+    ]
+  },
+  {
+    "title": "Cancel Unshipped Order Before Dispatch",
+    "domain": "customer_support",
+    "tags": ["cancel-order", "order", "tool-usage"],
+    "messages": [
+      {
+        "role": "user",
+        "content": "I just placed order ORD-94120 ten minutes ago by mistake. Can you cancel it before it ships?",
+        "timestamp": "2026-12-08T10:11:00.000Z"
+      },
+      {
+        "role": "assistant",
+        "content": "Because order ORD-94120 had not yet entered warehouse picking, I was able to cancel it immediately. Your payment authorization will be voided automatically within 1–3 business days.",
+        "timestamp": "2026-12-08T10:11:12.000Z",
+        "toolCalls": [
+          {
+            "name": "cancel_order",
+            "arguments": { "orderId": "ORD-94120" },
+            "result": "cancelled=true, paymentVoided=true"
+          }
+        ]
+      }
+    ]
+  }
+]
