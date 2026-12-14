@@ -61,6 +61,11 @@ const ResultForensicsDrawer = lazy(() =>
 const CommandSearchModal = lazy(() =>
   import('./components/CommandSearchModal').then((m) => ({ default: m.CommandSearchModal }))
 );
+const ProjectTimelineDrawer = lazy(() =>
+  import('./components/ProjectTimelineDrawer').then((m) => ({
+    default: m.ProjectTimelineDrawer,
+  }))
+);
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
 import { auth, signOutUser, updateAuthDisplayName } from './lib/firebase';
 import {
@@ -161,8 +166,8 @@ function ValenceApp() {
   const [inspectedResult, setInspectedResult] = useState<EvalResult | null>(null);
   const [generatingTests, setGeneratingTests] = useState(false);
   const [isEvalRunning, setIsEvalRunning] = useState(false);
-  const [newProjectNonce, setNewProjectNonce] = useState(0);
-  const [openTimelineNonce, setOpenTimelineNonce] = useState(0);
+  const [pendingOpenNewProject, setPendingOpenNewProject] = useState(false);
+  const [timelineDrawerOpen, setTimelineDrawerOpen] = useState(false);
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
   const workspaceUnsubRef = useRef<(() => void) | null>(null);
@@ -268,6 +273,8 @@ function ValenceApp() {
         setProjectPresence([]);
         setSelectedRunId(null);
         setInspectedResult(null);
+        setTimelineDrawerOpen(false);
+        setPendingOpenNewProject(false);
         setIsEvalRunning(false);
         setTourOpen(false);
         setShowGoogleNotice(false);
@@ -469,8 +476,7 @@ function ValenceApp() {
           showToast(`${teammateEvent.actorName}: ${teammateEvent.summary}`, 'neutral', {
             label: 'View Timeline',
             onClick: () => {
-              setActiveSection('projects');
-              setOpenTimelineNonce((n) => n + 1);
+              setTimelineDrawerOpen(true);
             },
           });
         }
@@ -637,7 +643,7 @@ function ValenceApp() {
       showToast('Finish the active evaluation run first.', 'neutral');
       return;
     }
-    setNewProjectNonce((n) => n + 1);
+    setPendingOpenNewProject(true);
     setActiveSection('projects');
   };
 
@@ -1208,10 +1214,7 @@ function ValenceApp() {
                 userRole={activeProjectRole}
                 projectName={activeProject.name}
                 revertibleCount={projectActivities.filter((a) => a.revertible && !a.reverted).length}
-                onOpenTimeline={() => {
-                  setActiveSection('projects');
-                  setOpenTimelineNonce((n) => n + 1);
-                }}
+                onOpenTimeline={() => setTimelineDrawerOpen(true)}
               />
             )}
 
@@ -1283,15 +1286,15 @@ function ValenceApp() {
                   savedReports={savedReports}
                   projectActivities={projectActivities}
                   projectPresence={projectPresence}
-                  openNewProjectNonce={newProjectNonce}
-                  openTimelineNonce={openTimelineNonce}
+                  shouldOpenNewProject={pendingOpenNewProject}
+                  onConsumeOpenNewProject={() => setPendingOpenNewProject(false)}
+                  onOpenTimeline={() => setTimelineDrawerOpen(true)}
                   onSelectProject={(projectId) => handleSelectProject(projectId, true)}
                   onCreateProject={handleCreateProject}
                   onUpdateProjectMetadata={handleUpdateProjectMetadata}
                   onInviteCollaborator={handleInviteCollaborator}
                   onChangeCollaboratorRole={handleChangeCollaboratorRole}
                   onRemoveCollaborator={handleRemoveCollaborator}
-                  onRevertActivity={handleRevertActivity}
                   onCreateAgentVersion={handleCreateAgentVersion}
                   onDeleteProjectCascade={handleDeleteProjectCascade}
                   onRunWithVersion={(versionId) => {
@@ -1406,6 +1409,17 @@ function ValenceApp() {
 
       {/* Lazy-Mounted Workspace Modals & Drawers */}
       <Suspense fallback={null}>
+        {timelineDrawerOpen && activeProject && (
+          <ProjectTimelineDrawer
+            open={timelineDrawerOpen}
+            project={activeProject}
+            activities={projectActivities}
+            userRole={activeProjectRole}
+            onClose={() => setTimelineDrawerOpen(false)}
+            onRevertActivity={handleRevertActivity}
+          />
+        )}
+
         {inspectedResult && (
           <ResultForensicsDrawer
             result={inspectedResult}

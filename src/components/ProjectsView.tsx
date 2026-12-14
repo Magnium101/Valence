@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { DeleteProjectModal } from './DeleteProjectModal';
 import { ProjectAccessPanel } from './ProjectAccessPanel';
-import { ProjectTimelineDrawer } from './ProjectTimelineDrawer';
 import { MAX_REVERTIBLE_CHANGES } from '../lib/firestoreRepo';
 import {
   DOMAIN_LABELS,
@@ -57,7 +56,7 @@ interface ProjectsViewProps {
   onInviteCollaborator: (email: string, role: CollaboratorRole) => Promise<void>;
   onChangeCollaboratorRole: (email: string, role: CollaboratorRole) => Promise<void>;
   onRemoveCollaborator: (email: string) => Promise<void>;
-  onRevertActivity: (activity: ProjectActivity) => Promise<void>;
+  onOpenTimeline: () => void;
   onCreateAgentVersion: (data: {
     projectId: string;
     agentName: string;
@@ -70,8 +69,8 @@ interface ProjectsViewProps {
   }) => void;
   onDeleteProjectCascade: (projectId: string) => Promise<void>;
   onRunWithVersion: (versionId: string) => void;
-  openNewProjectNonce?: number;
-  openTimelineNonce?: number;
+  shouldOpenNewProject?: boolean;
+  onConsumeOpenNewProject?: () => void;
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
@@ -93,14 +92,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onInviteCollaborator,
   onChangeCollaboratorRole,
   onRemoveCollaborator,
-  onRevertActivity,
+  onOpenTimeline,
   onCreateAgentVersion,
   onDeleteProjectCascade,
   onRunWithVersion,
-  openNewProjectNonce = 0,
-  openTimelineNonce = 0,
+  shouldOpenNewProject = false,
+  onConsumeOpenNewProject,
 }) => {
-  const [showNewProject, setShowNewProject] = useState(openNewProjectNonce > 0);
+  const [showNewProject, setShowNewProject] = useState(false);
   const [projName, setProjName] = useState('');
   const [projDesc, setProjDesc] = useState('');
   const [projDomain, setProjDomain] = useState<DomainType>('customer_support');
@@ -110,8 +109,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [editDesc, setEditDesc] = useState('');
   const [editDomain, setEditDomain] = useState<DomainType>('customer_support');
   const [savingMeta, setSavingMeta] = useState(false);
-
-  const [timelineOpen, setTimelineOpen] = useState(false);
 
   const [showNewVersion, setShowNewVersion] = useState(false);
   const [verTag, setVerTag] = useState('v1.1');
@@ -134,16 +131,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [selectedVersionId, setSelectedVersionId] = useState<string>(projectVersions[0]?.id ?? '');
 
   useEffect(() => {
-    if (openNewProjectNonce > 0) {
+    if (shouldOpenNewProject) {
       setShowNewProject(true);
+      onConsumeOpenNewProject?.();
     }
-  }, [openNewProjectNonce]);
-
-  useEffect(() => {
-    if (openTimelineNonce > 0 && activeProject) {
-      setTimelineOpen(true);
-    }
-  }, [openTimelineNonce, activeProject]);
+  }, [shouldOpenNewProject, onConsumeOpenNewProject]);
 
   useEffect(() => {
     setShowNewVersion(false);
@@ -264,7 +256,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           {activeProject && (
             <button
               type="button"
-              onClick={() => setTimelineOpen(true)}
+              onClick={onOpenTimeline}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.10] text-[13px] font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <History className="w-4 h-4 text-[#C8CFD9]" />
@@ -580,7 +572,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setTimelineOpen(true)}
+                        onClick={onOpenTimeline}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.09] text-[12px] font-medium text-[#E5E8EE] transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <History className="w-3.5 h-3.5 text-emerald-400" />
@@ -840,15 +832,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </div>
         </div>
       ) : null}
-
-      <ProjectTimelineDrawer
-        open={timelineOpen}
-        project={activeProject}
-        activities={projectActivities}
-        userRole={activeRole}
-        onClose={() => setTimelineOpen(false)}
-        onRevertActivity={onRevertActivity}
-      />
 
       <DeleteProjectModal
         project={projectPendingDelete}

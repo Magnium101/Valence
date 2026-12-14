@@ -367,11 +367,13 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
                     tickLine={false}
                   />
                   <Tooltip
+                    cursor={{ fill: 'rgba(255,255,255,0.04)' }}
                     contentStyle={{
                       backgroundColor: '#15181C',
                       border: '1px solid rgba(255,255,255,0.12)',
                       borderRadius: '10px',
                       fontSize: '12px',
+                      color: '#F5F7FA',
                     }}
                     formatter={(value) => [`${Number(value ?? 0).toFixed(1)}%`]}
                   />

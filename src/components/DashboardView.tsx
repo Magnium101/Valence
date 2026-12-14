@@ -54,7 +54,18 @@ interface DashboardViewProps {
   onInspectResult: (result: EvalResult) => void;
 }
 
-const DONUT_SHADES = ['#F3F4F6', '#C8CDD6', '#9CA3AF', '#6B7280', '#4B5563', '#374151'];
+const scoreToneColor = (score: number): string => {
+  if (score >= 80) return '#34D399';
+  if (score >= 60) return '#E5E8EE';
+  if (score >= 40) return '#F59E0B';
+  return '#F87171';
+};
+
+const formatLatency = (ms: number): string => {
+  if (!Number.isFinite(ms) || ms < 0) return '0 ms';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.round(ms)} ms`;
+};
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   projects,
@@ -214,35 +225,80 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     previousRun,
   ]);
 
-  // Trend chart data (strictly from real runs within active scope)
+  // Trend chart data (strictly from real runs within active scope, with unique run labels)
   const trendData = useMemo(() => {
     const chron = [...sortedRuns].reverse();
+    const baseKeyTotals = new Map<string, number>();
+    for (const r of chron) {
+      const projName = projectNameMap.get(r.projectId) ?? 'Project';
+      const base =
+        isAllScope && projects.length > 1
+          ? `${projName.slice(0, 10)}${projName.length > 10 ? '…' : ''} · ${r.agentVersionTag}`
+          : r.agentVersionTag;
+      baseKeyTotals.set(base, (baseKeyTotals.get(base) ?? 0) + 1);
+    }
+
+    const baseKeySeen = new Map<string, number>();
     return chron.map((r) => {
       const projName = projectNameMap.get(r.projectId) ?? 'Project';
-      return {
-        label: isAllScope && projects.length > 1
+      const base =
+        isAllScope && projects.length > 1
           ? `${projName.slice(0, 10)}${projName.length > 10 ? '…' : ''} · ${r.agentVersionTag}`
-          : r.agentVersionTag,
-        fullLabel: isAllScope ? `${projName} (${r.agentVersionTag})` : `${r.agentVersionTag} — ${r.runLabel}`,
-        date: new Date(r.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          : r.agentVersionTag;
+      const seen = (baseKeySeen.get(base) ?? 0) + 1;
+      baseKeySeen.set(base, seen);
+      const isDuplicate = (baseKeyTotals.get(base) ?? 0) > 1;
+      const label = isDuplicate ? `${base} #${seen}` : base;
+      const dateStr = new Date(r.createdAt).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+      });
+      const failedOrErr = r.failedCount + r.errorCount;
+      const totalExecuted = Math.max(
+        r.testCaseIds?.length ?? 0,
+        r.passedCount + failedOrErr + (r.inconclusiveCount ?? 0)
+      );
+      return {
+        id: r.id,
+        label,
+        fullLabel: isAllScope
+          ? `${projName} (${label}) · ${dateStr}`
+          : `${label} — ${r.runLabel} · ${dateStr}`,
+        date: dateStr,
         passRate: r.passRate,
         qualityScore: r.overallScore,
+        passedCount: r.passedCount,
+        failedCount: failedOrErr,
+        totalExecuted,
       };
     });
   }, [sortedRuns, isAllScope, projects.length, projectNameMap]);
 
-  // Sparkline data only renders when >= 2 real runs exist
-  const sparkData = useMemo(() => {
-    if (trendData.length < 2) return [];
-    return trendData.map((d, i) => ({
-      i,
-      score: d.qualityScore,
-      runs: i + 1,
-      tests: Math.max(1, Math.round((scopedTests.length / trendData.length) * (i + 1))),
-      pass: d.passRate,
-      fail: Math.max(0, 100 - d.passRate),
-    }));
-  }, [trendData, scopedTests.length]);
+  // Sparkline data strictly reflects real per-run measurements (only rendered when >= 2 runs exist)
+  const { sparkData, sparkMaxChecks, sparkMaxTests } = useMemo(() => {
+    if (trendData.length < 2) {
+      return { sparkData: [], sparkMaxChecks: 1, sparkMaxTests: 1 };
+    }
+    let maxChecks = 1;
+    let maxTests = 1;
+    const points = trendData.map((d, i) => {
+      maxChecks = Math.max(maxChecks, d.passedCount, d.failedCount);
+      maxTests = Math.max(maxTests, d.totalExecuted);
+      return {
+        i,
+        score: d.qualityScore,
+        runs: i + 1,
+        tests: d.totalExecuted,
+        passed: d.passedCount,
+        failed: d.failedCount,
+      };
+    });
+    return {
+      sparkData: points,
+      sparkMaxChecks: maxChecks,
+      sparkMaxTests: maxTests,
+    };
+  }, [trendData]);
 
   // Category Breakdown strictly from latest run(s) in current scope
   const categoryBreakdown = useMemo(() => {
@@ -262,25 +318,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ? scopedResults.filter((r) => targetRunIds.has(r.runId))
         : scopedResults;
 
-    const buckets = new Map<TestCategory, number[]>();
+    const buckets = new Map<TestCategory, { sum: number; passed: number; total: number }>();
     for (const r of scope) {
-      const list = buckets.get(r.category) ?? [];
-      list.push(r.combinedScore);
-      buckets.set(r.category, list);
+      const entry = buckets.get(r.category) ?? { sum: 0, passed: 0, total: 0 };
+      entry.sum += r.combinedScore;
+      entry.total += 1;
+      if (r.finalVerdict === 'passed') entry.passed += 1;
+      buckets.set(r.category, entry);
     }
     return Array.from(buckets.entries())
-      .map(([cat, scores]) => ({
+      .map(([cat, agg]) => ({
         category: cat,
         name: CATEGORY_LABELS[cat] ?? cat,
-        score: Math.round((scores.reduce((s, v) => s + v, 0) / scores.length) * 10) / 10,
+        score: Math.round((agg.sum / agg.total) * 10) / 10,
+        passed: agg.passed,
+        total: agg.total,
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 6);
   }, [isAllScope, runsByProject, scopedResults, latestRun]);
 
+  // Proportional 0–100% radial gauge slices for the Overall Score donut
+  const overallGaugeData = useMemo(() => {
+    const achieved = Math.max(0, Math.min(100, stats.overallScore));
+    const remaining = Math.round(Math.max(0, 100 - achieved) * 10) / 10;
+    return [
+      { name: isAllScope ? 'Portfolio Score' : 'Overall Score', value: achieved, isFill: true },
+      { name: 'Gap to 100%', value: remaining, isFill: false },
+    ];
+  }, [stats.overallScore, isAllScope]);
+
   // Top Issues strictly from real failed results in current scope
   const topIssues = useMemo(() => {
     const failed = scopedResults.filter((r) => r.finalVerdict !== 'passed');
+    const totalFailed = failed.length;
     const counts = new Map<
       string,
       { label: string; count: number; severity: 'critical' | 'high' | 'medium'; sample: EvalResult }
@@ -304,10 +375,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     const sorted = Array.from(counts.values()).sort((a, b) => b.count - a.count);
-    const maxCount = sorted[0]?.count ?? 1;
     return sorted.slice(0, 4).map((item) => ({
       ...item,
-      pct: Math.round((item.count / maxCount) * 100),
+      pct: totalFailed > 0 ? Math.round((item.count / totalFailed) * 100) : 0,
     }));
   }, [scopedResults]);
 
@@ -571,8 +641,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 5-KPI Row (Clean Zero State until Real Runs Execute) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3.5">
         {/* KPI 1: Overall Quality Score */}
-        <div className="surface-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="surface-panel rounded-xl px-3.5 py-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.07] flex flex-col items-center justify-center shrink-0">
               <Trophy className="w-4 h-4 text-[#D1D5DB]" />
               <span className="text-[9.5px] font-mono text-[#9CA3AF] mt-0.5 tabular-nums">
@@ -586,7 +656,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="min-w-0">
-              <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
+              <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
                 {latestRun ? (
                   <AnimatedNumber
                     value={stats.overallScore}
@@ -598,15 +668,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   '—'
                 )}
               </div>
-              <div className="text-[11.5px] text-[#8E96A5] truncate">
-                {isAllScope ? 'Avg Quality Score' : 'Overall Quality Score'}
+              <div className="text-[11px] text-[#8E96A5] truncate">
+                {isAllScope ? 'Avg Quality' : 'Quality Score'}
               </div>
             </div>
           </div>
           {sparkData.length >= 2 && (
-            <div className="w-16 h-10 shrink-0">
+            <div className="w-12 h-9 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={sparkData}>
+                <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
+                  <YAxis hide domain={[0, 100]} />
                   <Line type="monotone" dataKey="score" stroke="#D1D5DB" strokeWidth={1.6} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
@@ -615,8 +686,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* KPI 2: Total Runs */}
-        <div className="surface-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="surface-panel rounded-xl px-3.5 py-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.07] flex flex-col items-center justify-center shrink-0">
               <Play className="w-3.5 h-3.5 text-[#D1D5DB]" />
               <span className="text-[9.5px] font-mono text-[#9CA3AF] mt-0.5 tabular-nums">
@@ -624,16 +695,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="min-w-0">
-              <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
+              <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
                 <AnimatedNumber value={stats.totalRuns} resetKey={dashboardScope} />
               </div>
-              <div className="text-[11.5px] text-[#8E96A5] truncate">Total Runs</div>
+              <div className="text-[11px] text-[#8E96A5] truncate">Total Runs</div>
             </div>
           </div>
           {sparkData.length >= 2 && (
-            <div className="w-16 h-10 shrink-0">
+            <div className="w-12 h-9 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={sparkData}>
+                <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
+                  <YAxis hide domain={[0, 'dataMax']} />
                   <Line type="monotone" dataKey="runs" stroke="#9CA3AF" strokeWidth={1.6} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
@@ -642,8 +714,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* KPI 3: Test Cases */}
-        <div className="surface-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="surface-panel rounded-xl px-3.5 py-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.07] flex flex-col items-center justify-center shrink-0">
               <Layers className="w-4 h-4 text-[#D1D5DB]" />
               <span className="text-[9.5px] font-mono text-[#9CA3AF] mt-0.5 tabular-nums">
@@ -651,16 +723,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="min-w-0">
-              <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
+              <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
                 <AnimatedNumber value={stats.totalTests} resetKey={dashboardScope} />
               </div>
-              <div className="text-[11.5px] text-[#8E96A5] truncate">Test Cases</div>
+              <div className="text-[11px] text-[#8E96A5] truncate">Test Cases</div>
             </div>
           </div>
           {sparkData.length >= 2 && (
-            <div className="w-16 h-10 shrink-0">
+            <div className="w-12 h-9 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={sparkData}>
+                <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
+                  <YAxis hide domain={[0, sparkMaxTests]} />
                   <Line type="monotone" dataKey="tests" stroke="#9CA3AF" strokeWidth={1.6} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
@@ -669,8 +742,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* KPI 4: Passed */}
-        <div className="surface-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="surface-panel rounded-xl px-3.5 py-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-emerald-500/[0.09] border border-emerald-500/20 flex flex-col items-center justify-center shrink-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
               <span className="text-[9.5px] font-mono text-emerald-400 mt-0.5 tabular-nums">
@@ -682,17 +755,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="min-w-0">
-              <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
+              <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
                 <AnimatedNumber value={stats.totalPassed} resetKey={dashboardScope} />
               </div>
-              <div className="text-[11.5px] text-[#8E96A5] truncate">Passed Checks</div>
+              <div className="text-[11px] text-[#8E96A5] truncate">Passed Checks</div>
             </div>
           </div>
           {sparkData.length >= 2 && (
-            <div className="w-16 h-10 shrink-0">
+            <div className="w-12 h-9 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={sparkData}>
-                  <Line type="monotone" dataKey="pass" stroke="#10B981" strokeWidth={1.6} dot={false} />
+                <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
+                  <YAxis hide domain={[0, sparkMaxChecks]} />
+                  <Line type="monotone" dataKey="passed" stroke="#10B981" strokeWidth={1.6} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -700,8 +774,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* KPI 5: Failed & Regressions */}
-        <div className="surface-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="surface-panel rounded-xl px-3.5 py-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-red-500/[0.09] border border-red-500/20 flex flex-col items-center justify-center shrink-0">
               <XCircle className="w-4 h-4 text-red-400" />
               <span className="text-[9.5px] font-mono text-red-400 mt-0.5 tabular-nums">
@@ -709,17 +783,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="min-w-0">
-              <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
+              <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
                 <AnimatedNumber value={stats.totalFailed} resetKey={dashboardScope} />
               </div>
-              <div className="text-[11.5px] text-[#8E96A5] truncate">Failed Checks</div>
+              <div className="text-[11px] text-[#8E96A5] truncate">Failed Checks</div>
             </div>
           </div>
           {sparkData.length >= 2 && (
-            <div className="w-16 h-10 shrink-0">
+            <div className="w-12 h-9 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={sparkData}>
-                  <Line type="monotone" dataKey="fail" stroke="#EF4444" strokeWidth={1.6} dot={false} />
+                <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
+                  <YAxis hide domain={[0, sparkMaxChecks]} />
+                  <Line type="monotone" dataKey="failed" stroke="#EF4444" strokeWidth={1.6} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -736,12 +811,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {trendData.length > 0 && (
               <div className="flex items-center gap-4 text-[11.5px] text-[#9BA3B2]">
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-white inline-block" />
-                  Pass Rate
+                  <span className="w-2 h-2 rounded-full bg-[#F3F4F6] inline-block" />
+                  Quality Score
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#7A8394] inline-block" />
-                  Quality Score
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
+                  Pass Rate
                 </span>
               </div>
             )}
@@ -760,7 +835,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="h-[210px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={trendData} margin={{ top: 6, right: 12, left: -16, bottom: 0 }}>
+                <LineChart data={trendData} margin={{ top: 8, right: 14, left: -14, bottom: 4 }}>
                   <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
                   <XAxis
                     dataKey="label"
@@ -768,6 +843,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     tick={{ fill: '#8B93A3', fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
+                    padding={{ left: 10, right: 10 }}
                   />
                   <YAxis
                     domain={[0, 100]}
@@ -786,28 +862,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       fontSize: '12px',
                       color: '#F5F7FA',
                     }}
-                    labelFormatter={(_, payload) =>
-                      payload?.[0]?.payload?.fullLabel ?? ''
-                    }
-                    formatter={(value) => [`${Number(value ?? 0).toFixed(1)}%`]}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="passRate"
-                    name="Pass Rate"
-                    stroke="#FFFFFF"
-                    strokeWidth={2}
-                    dot={{ r: 3.5, fill: '#FFFFFF', strokeWidth: 0 }}
-                    activeDot={{ r: 5 }}
+                    labelFormatter={(_, payload) => payload?.[0]?.payload?.fullLabel ?? ''}
+                    formatter={(value, name, item) => {
+                      const num = `${Number(value ?? 0).toFixed(1)}%`;
+                      if (name === 'Pass Rate' && item?.payload) {
+                        const { passedCount, totalExecuted } = item.payload as {
+                          passedCount: number;
+                          totalExecuted: number;
+                        };
+                        return [`${num} (${passedCount}/${totalExecuted} passed)`, name];
+                      }
+                      return [num, name];
+                    }}
                   />
                   <Line
                     type="monotone"
                     dataKey="qualityScore"
                     name="Quality Score"
-                    stroke="#7D8696"
+                    stroke="#F3F4F6"
                     strokeWidth={2}
-                    dot={{ r: 3.5, fill: '#7D8696', strokeWidth: 0 }}
-                    activeDot={{ r: 5 }}
+                    dot={{ r: 3.5, fill: '#F3F4F6', strokeWidth: 0 }}
+                    activeDot={{ r: 5, fill: '#FFFFFF' }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="passRate"
+                    name="Pass Rate"
+                    stroke="#34D399"
+                    strokeWidth={2}
+                    dot={{ r: 3.5, fill: '#34D399', strokeWidth: 0 }}
+                    activeDot={{ r: 5, fill: '#34D399' }}
                   />
                 </LineChart>
               </ResponsiveContainer>
@@ -835,21 +919,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="flex flex-col sm:flex-row items-center gap-4 flex-1">
-              <div className="relative w-[156px] h-[156px] shrink-0">
+            <div className="flex flex-col sm:flex-row items-center gap-5 flex-1">
+              {/* True 0–100% Proportional Radial Gauge */}
+              <div className="relative w-[152px] h-[152px] shrink-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={categoryBreakdown}
-                      dataKey="score"
+                      data={overallGaugeData}
+                      dataKey="value"
                       nameKey="name"
+                      startAngle={90}
+                      endAngle={-270}
                       innerRadius={50}
-                      outerRadius={70}
-                      paddingAngle={2}
+                      outerRadius={68}
+                      cornerRadius={4}
+                      paddingAngle={
+                        stats.overallScore > 0 && stats.overallScore < 100 ? 2 : 0
+                      }
                       stroke="none"
+                      isAnimationActive={false}
                     >
-                      {categoryBreakdown.map((entry, idx) => (
-                        <Cell key={entry.category} fill={DONUT_SHADES[idx % DONUT_SHADES.length]} />
+                      {overallGaugeData.map((slice) => (
+                        <Cell
+                          key={slice.name}
+                          fill={
+                            slice.isFill
+                              ? scoreToneColor(stats.overallScore)
+                              : 'rgba(255,255,255,0.08)'
+                          }
+                        />
                       ))}
                     </Pie>
                     <Tooltip
@@ -858,6 +956,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         border: '1px solid rgba(255,255,255,0.12)',
                         borderRadius: '8px',
                         fontSize: '12px',
+                        color: '#F5F7FA',
                       }}
                       formatter={(v) => [`${Number(v ?? 0).toFixed(1)}%`]}
                     />
@@ -878,21 +977,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               </div>
 
-              <div className="w-full sm:flex-1 space-y-2.5 min-w-0">
-                {categoryBreakdown.map((cat, idx) => (
-                  <div key={cat.category} className="flex items-center justify-between text-[12.5px] gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: DONUT_SHADES[idx % DONUT_SHADES.length] }}
-                      />
-                      <span className="text-[#C8CFD9] truncate">{cat.name}</span>
+              {/* Accurate 0–100% Per-Category Score Bars */}
+              <div className="w-full sm:flex-1 space-y-3 min-w-0">
+                {categoryBreakdown.map((cat) => {
+                  const tone = scoreToneColor(cat.score);
+                  const widthPct = Math.max(0, Math.min(100, cat.score));
+                  return (
+                    <div key={cat.category} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[12px] gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: tone }}
+                          />
+                          <span className="text-[#D5DBE5] truncate font-medium">{cat.name}</span>
+                          <span className="text-[10.5px] font-mono tabular-nums text-[#737C8C] shrink-0">
+                            {cat.passed}/{cat.total}
+                          </span>
+                        </div>
+                        <span className="font-mono tabular-nums text-white font-semibold shrink-0">
+                          {cat.score.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${widthPct}%`,
+                            backgroundColor: tone,
+                          }}
+                        />
+                      </div>
                     </div>
-                    <span className="font-mono tabular-nums text-white font-medium shrink-0">
-                      {cat.score.toFixed(1)}%
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1038,7 +1156,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           )}
                         </td>
                         <td className="py-3 pr-4 text-right font-mono tabular-nums text-[12px] text-[#9BA3B2]">
-                          {run.avgLatencyMs} ms
+                          {formatLatency(run.avgLatencyMs)}
                         </td>
                         <td className="py-3 text-right font-mono tabular-nums text-[12px] text-[#7E8696] whitespace-nowrap">
                           {new Date(run.createdAt).toLocaleDateString('en-US', {
@@ -1106,15 +1224,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </span>
                     </div>
                     <span className="text-[11.5px] font-mono tabular-nums text-[#8B93A3] shrink-0">
-                      {issue.count} {issue.count === 1 ? 'case' : 'cases'}
+                      {issue.count} {issue.count === 1 ? 'case' : 'cases'} · {issue.pct}%
                     </span>
                   </div>
                   <div className="h-1.5 w-full bg-white/[0.06] rounded-full overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        issue.severity === 'critical' ? 'bg-red-400/80' : 'bg-[#A3AAB8]'
+                        issue.severity === 'critical' ? 'bg-red-400/80' : 'bg-amber-400/75'
                       }`}
-                      style={{ width: `${Math.max(18, issue.pct)}%` }}
+                      style={{ width: `${Math.max(4, issue.pct)}%` }}
                     />
                   </div>
                 </button>
