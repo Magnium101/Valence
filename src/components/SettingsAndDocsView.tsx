@@ -5,15 +5,19 @@ import {
   Cloud,
   Compass,
   Cpu,
+  Download,
+  Film,
   Loader2,
   LogOut,
   Pencil,
+  Play,
   ShieldCheck,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ExecutionMethod, UserProfile } from '../types/assurance';
+import { LuxuryFilmModal, VALENCE_FILM_URL } from './LuxuryFilmModal';
 
 interface SettingsViewProps {
   user: User;
@@ -266,6 +270,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 };
 
 export const DocsView: React.FC = () => {
+  const [filmOpen, setFilmOpen] = useState(false);
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
@@ -273,6 +279,61 @@ export const DocsView: React.FC = () => {
         <p className="text-[13.5px] text-[#8E96A5] mt-1">
           Reference guide for Valence scoring methodology, evaluation integrity safeguards, JSON trace format, and workflow steps.
         </p>
+      </div>
+
+      {/* Valence Brand Film Showcase */}
+      <div className="surface-panel rounded-xl overflow-hidden border border-white/[0.09]">
+        <div className="grid grid-cols-1 md:grid-cols-12 items-center">
+          <div className="md:col-span-5 relative bg-[#090A0D] aspect-video md:aspect-auto md:h-full min-h-[180px] overflow-hidden">
+            <img
+              src="/assets/aistudio/image_3f9cc220.png"
+              alt="Valence live workspace preview"
+              className="w-full h-full object-cover object-left-top opacity-75"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#090A0D]/30 via-[#090A0D]/40 to-[#111318]" />
+            <button
+              type="button"
+              onClick={() => setFilmOpen(true)}
+              aria-label="Play Valence Brand Film"
+              className="absolute inset-0 flex items-center justify-center group cursor-pointer"
+            >
+              <span className="w-12 h-12 rounded-full bg-[#090A0D]/80 group-hover:bg-white text-white group-hover:text-[#090A0D] border border-white/25 flex items-center justify-center shadow-2xl transition-all duration-300 group-hover:scale-105">
+                <Play className="w-5 h-5 fill-current ml-0.5" />
+              </span>
+            </button>
+          </div>
+
+          <div className="md:col-span-7 p-5 sm:p-6 space-y-3">
+            <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.2em] text-emerald-400">
+              <Film className="w-3.5 h-3.5" />
+              <span>Product Film · 1080p · 1:08</span>
+            </div>
+            <h2 className="font-luxury text-[22px] text-white leading-tight">
+              Introducing Valence — Evaluate. Validate. Deploy with Confidence.
+            </h2>
+            <p className="text-[13px] text-[#9BA3B2] leading-relaxed">
+              A narrated walkthrough covering the live command center, trace-to-test synthesis, isolated AI judge scoring, version comparisons, and real-time team collaboration with 3-step revert.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setFilmOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[13px] font-semibold transition-colors cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Watch Film</span>
+              </button>
+              <a
+                href={VALENCE_FILM_URL}
+                download="Valence-Brand-Film-1080p.mp4"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.10] text-[13px] font-medium text-[#E4E7EE] hover:text-white transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download MP4</span>
+              </a>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="surface-panel rounded-xl p-6 space-y-4">
@@ -338,6 +399,8 @@ export const DocsView: React.FC = () => {
           ))}
         </ol>
       </div>
+
+      <LuxuryFilmModal open={filmOpen} onClose={() => setFilmOpen(false)} />
     </div>
   );
 };

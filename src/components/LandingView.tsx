@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, Play } from 'lucide-react';
+import { LuxuryFilmModal } from './LuxuryFilmModal';
 
 const HERO_IMG_SRC = '/src/assets/images/valence_hero_core_1797230827066.jpg';
 
@@ -43,6 +44,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
   const [heroError, setHeroError] = useState(false);
   const [activeFeatureIdx, setActiveFeatureIdx] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [filmOpen, setFilmOpen] = useState(false);
 
   useEffect(() => {
     if (prefersReducedMotion || isPaused) return;
@@ -197,14 +199,28 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
           }}
           className="mt-7 sm:mt-9 flex flex-col items-center gap-3.5"
         >
-          <button
-            type="button"
-            onClick={onGetStarted}
-            className="btn-luxury group inline-flex items-center gap-3 px-8 py-3.5 rounded-xl text-[14.5px] font-semibold tracking-[0.02em] whitespace-nowrap cursor-pointer"
-          >
-            <span>Get Started</span>
-            <ArrowRight className="w-4 h-4 transition-transform duration-300 ease-out group-hover:translate-x-1" />
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onGetStarted}
+              className="btn-luxury group inline-flex items-center gap-3 px-8 py-3.5 rounded-xl text-[14.5px] font-semibold tracking-[0.02em] whitespace-nowrap cursor-pointer"
+            >
+              <span>Get Started</span>
+              <ArrowRight className="w-4 h-4 transition-transform duration-300 ease-out group-hover:translate-x-1" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilmOpen(true)}
+              className="group inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.14] hover:border-white/[0.28] text-[14px] font-medium text-[#E5E7EB] hover:text-white tracking-[0.02em] whitespace-nowrap backdrop-blur-md transition-all duration-300 cursor-pointer"
+            >
+              <span className="w-5 h-5 rounded-full bg-white/[0.09] group-hover:bg-emerald-500/20 border border-white/[0.15] group-hover:border-emerald-400/50 flex items-center justify-center transition-colors">
+                <Play className="w-2.5 h-2.5 fill-current ml-0.5 text-white group-hover:text-emerald-300" />
+              </span>
+              <span>Watch Film</span>
+              <span className="text-[11px] font-mono text-[#8A92A2] group-hover:text-[#C8CFD9]">1:08</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -223,6 +239,8 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
       <footer className="relative z-10 py-4 px-5 text-center text-[11.5px] text-[#666E7E] shrink-0">
         Valence Assurance Harness · Precision Evaluation for Production AI Agents
       </footer>
+
+      <LuxuryFilmModal open={filmOpen} onClose={() => setFilmOpen(false)} />
     </div>
   );
 };
