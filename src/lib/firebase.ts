@@ -120,6 +120,13 @@ export async function requestPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
 }
 
+export async function updateAuthDisplayName(displayName: string): Promise<void> {
+  const currentUser = auth.currentUser;
+  const trimmed = displayName.trim();
+  if (!currentUser || !trimmed) return;
+  await updateProfile(currentUser, { displayName: trimmed });
+}
+
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }

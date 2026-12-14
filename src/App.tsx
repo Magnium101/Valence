@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Cloud, Loader2, LogOut, Menu, Search } from 'lucide-react';
+import { Cloud, Loader2, Menu, Search } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingView } from './components/LandingView';
 import { AuthView, type AuthCardMode } from './components/AuthView';
@@ -26,7 +26,7 @@ import { CommandSearchModal } from './components/CommandSearchModal';
 import { ProjectSwitcher } from './components/ProjectSwitcher';
 import { RateLimitBanner } from './components/RateLimitBanner';
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
-import { auth, signOutUser } from './lib/firebase';
+import { auth, signOutUser, updateAuthDisplayName } from './lib/firebase';
 import {
   createUserProfile,
   deleteProjectCascadeFromCloud,
@@ -39,6 +39,7 @@ import {
   saveReportToCloud,
   saveTestCaseToCloud,
   saveTraceToCloud,
+  updateUserDisplayName,
   updateUserTourCompleted,
 } from './lib/firestoreRepo';
 import type {
@@ -188,16 +189,30 @@ function ValenceApp() {
       setWorkspaceLoading(true);
       try {
         let profile = await getUserProfile(nextUser.uid);
+        const authFullName = nextUser.displayName?.trim() || '';
+        const emailLower = (nextUser.email || '').trim().toLowerCase();
+        const emailPrefix = emailLower.split('@')[0] || '';
+
         if (!profile) {
           const isGoogle = nextUser.providerData.some((p) => p.providerId === 'google.com');
           profile = await createUserProfile({
             uid: nextUser.uid,
             email: nextUser.email || '',
-            displayName: nextUser.displayName || nextUser.email?.split('@')[0] || 'Valence User',
+            displayName: authFullName || 'Valence Member',
             authProvider: isGoogle ? 'google' : 'password',
             otpVerified: true,
             tourCompleted: false,
           });
+        } else if (
+          authFullName &&
+          !authFullName.includes('@') &&
+          (profile.displayName.includes('@') ||
+            profile.displayName.trim().toLowerCase() === emailPrefix ||
+            profile.displayName === 'Valence User' ||
+            profile.displayName === 'Valence Member')
+        ) {
+          profile = { ...profile, displayName: authFullName };
+          updateUserDisplayName(nextUser.uid, authFullName).catch((err) => console.error(err));
         }
         setUserProfile(profile);
 
@@ -379,6 +394,20 @@ function ValenceApp() {
     await signOutUser();
     setEntryScreen('landing');
     showToast('Signed out securely.', 'neutral');
+  };
+
+  const handleUpdateDisplayName = async (nextName: string) => {
+    if (!user) return;
+    const cleaned = nextName.trim();
+    if (cleaned.length < 2) {
+      throw new Error('Display name must be at least 2 characters.');
+    }
+    await updateAuthDisplayName(cleaned);
+    const savedName = await updateUserDisplayName(user.uid, cleaned);
+    setUserProfile((prev) =>
+      prev ? { ...prev, displayName: savedName, updatedAt: new Date().toISOString() } : prev
+    );
+    showToast(`Display name updated to "${savedName}".`, 'success');
   };
 
   // --- Workspace CRUD Handlers ---
@@ -574,12 +603,40 @@ function ValenceApp() {
     saveReportToCloud(report).catch((e) => console.error(e));
   };
 
-  const userInitials = useMemo(() => {
-    if (!user) return 'VA';
-    const src = userProfile?.displayName || user.displayName || user.email || 'VA';
-    const parts = src.split(/[\s@._-]+/).filter(Boolean);
-    return ((parts[0]?.[0] ?? 'V') + (parts[1]?.[0] ?? 'A')).toUpperCase();
+  const resolvedDisplayName = useMemo(() => {
+    if (!user) return 'Valence Member';
+    const emailLower = (user.email || '').trim().toLowerCase();
+    const emailPrefix = emailLower.split('@')[0] || '';
+    const isGenericOrEmail = (val: string | null | undefined) => {
+      const t = (val || '').trim();
+      if (!t) return true;
+      if (t.includes('@')) return true;
+      if (t === 'Valence User' || t === 'Valence Member') return true;
+      return false;
+    };
+
+    const profileName = userProfile?.displayName?.trim() || '';
+    const authName = user.displayName?.trim() || '';
+
+    if (!isGenericOrEmail(profileName) && profileName.toLowerCase() !== emailPrefix) {
+      return profileName;
+    }
+    if (!isGenericOrEmail(authName)) {
+      return authName;
+    }
+    if (!isGenericOrEmail(profileName)) {
+      return profileName;
+    }
+    return 'Valence Member';
   }, [user, userProfile]);
+
+  const userInitials = useMemo(() => {
+    const parts = resolvedDisplayName.split(/[\s._-]+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return resolvedDisplayName.slice(0, 2).toUpperCase() || 'VM';
+  }, [resolvedDisplayName]);
 
   // --- Stage 0: Minimal Dark Auth Initialization Screen ---
   if (!authReady) {
@@ -676,25 +733,16 @@ function ValenceApp() {
             <button
               type="button"
               onClick={() => setActiveSection('settings')}
+              title={`Account settings (${resolvedDisplayName})`}
               className="inline-flex items-center gap-2 sm:gap-2.5 p-1 sm:px-3 sm:py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Cloud className="hidden sm:block w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline max-w-[160px] truncate">
-                {userProfile?.displayName || user.email}
+              <span className="hidden sm:inline max-w-[160px] truncate font-medium">
+                {resolvedDisplayName}
               </span>
               <span className="w-7 h-7 rounded-full bg-white/[0.12] text-[11px] font-semibold flex items-center justify-center">
                 {userInitials}
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSignOut}
-              title="Sign out"
-              aria-label="Sign out"
-              className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[#9BA3B2] hover:text-white transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -836,9 +884,11 @@ function ValenceApp() {
                 <SettingsView
                   user={user}
                   profile={userProfile}
+                  displayName={resolvedDisplayName}
                   geminiConfigured={geminiConfigured}
                   defaultExecutionMode={defaultExecutionMode}
                   onChangeDefaultMode={setDefaultExecutionMode}
+                  onUpdateDisplayName={handleUpdateDisplayName}
                   onSignOut={handleSignOut}
                   onReplayTour={handleReplayTour}
                 />

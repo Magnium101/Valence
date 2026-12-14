@@ -89,12 +89,57 @@ export async function createUserProfile(params: {
 }): Promise<UserProfile> {
   const id = sanitizeId(params.uid);
   const path = `users/${id}`;
+  const userRef = doc(db, 'users', id);
   const cleanEmail = clampString(params.email.trim().toLowerCase(), 254);
-  const cleanName = clampString(params.displayName.trim() || cleanEmail.split('@')[0] || 'Valence User', 120);
+  const cleanName = clampString(
+    params.displayName.trim() || 'Valence Member',
+    120
+  );
   const tourCompleted = Boolean(params.tourCompleted ?? false);
 
   try {
-    await setDoc(doc(db, 'users', id), {
+    const existingSnap = await getDoc(userRef);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      const existingName = String(existingData.displayName || '').trim();
+      const emailPrefix = cleanEmail.split('@')[0]?.toLowerCase() ?? '';
+      const existingLooksFallback =
+        !existingName ||
+        existingName.includes('@') ||
+        existingName.toLowerCase() === emailPrefix ||
+        existingName === 'Valence User' ||
+        existingName === 'Valence Member';
+      const incomingIsReal =
+        Boolean(params.displayName.trim()) &&
+        !params.displayName.includes('@') &&
+        params.displayName.trim() !== 'Valence User' &&
+        params.displayName.trim() !== 'Valence Member';
+
+      const finalName =
+        incomingIsReal && (existingLooksFallback || existingName !== cleanName)
+          ? cleanName
+          : existingName || cleanName;
+
+      if (finalName !== existingName) {
+        await updateDoc(userRef, {
+          displayName: finalName,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return {
+        uid: String(existingData.uid || id),
+        email: String(existingData.email || cleanEmail),
+        displayName: finalName,
+        authProvider: existingData.authProvider === 'google' ? 'google' : 'password',
+        otpVerified: Boolean(existingData.otpVerified),
+        tourCompleted: Boolean(existingData.tourCompleted),
+        createdAt: tsToIso(existingData.createdAt),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    await setDoc(userRef, {
       uid: id,
       email: cleanEmail,
       displayName: cleanName,
@@ -117,6 +162,24 @@ export async function createUserProfile(params: {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUserDisplayName(uid: string, displayName: string): Promise<string> {
+  const id = sanitizeId(uid);
+  const path = `users/${id}`;
+  const cleanName = clampString(displayName.trim(), 120);
+  if (cleanName.length < 2) {
+    throw new Error('Display name must be at least 2 characters.');
+  }
+  try {
+    await updateDoc(doc(db, 'users', id), {
+      displayName: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanName;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

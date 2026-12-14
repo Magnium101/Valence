@@ -77,6 +77,10 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
   }, [availableVersions, initialVersionId, selectedVersionId]);
 
   useEffect(() => {
+    setExecutionMode(defaultExecutionMode);
+  }, [defaultExecutionMode]);
+
+  useEffect(() => {
     return () => {
       onRunningChange?.(false);
     };
@@ -301,6 +305,16 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
 
       {/* Configuration Workbench */}
       <div className="surface-panel rounded-xl p-4 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.06]">
+          <span className="text-[12.5px] font-medium text-[#9BA3B2]">Run Configuration</span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/[0.12] border border-emerald-500/45 text-[11.5px] font-semibold text-emerald-300">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+            <span>
+              Active · {executionMode === 'live_gemini' ? 'Live AI Engine' : 'Deterministic Engine'}
+            </span>
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Target Agent Version</label>
@@ -333,17 +347,25 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Evaluation Engine</label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-[12px] text-[#9BA3B2]">Evaluation Engine</label>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-semibold text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                Active
+              </span>
+            </div>
             <select
               disabled={isRunning}
               value={executionMode}
               onChange={(e) => setExecutionMode(e.target.value as ExecutionMethod)}
-              className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white"
+              className="w-full rounded-lg bg-emerald-500/[0.06] border border-emerald-500/50 px-3 py-2.5 text-[13px] text-white focus:outline-none focus:border-emerald-400"
             >
-              <option value="live_gemini">
-                Live AI Engine + Auto Fallback {geminiConfigured ? '(Active)' : '(Fallback Ready)'}
+              <option value="live_gemini" className="bg-[#0B0C0E] text-white">
+                Live AI Engine + Auto Fallback {geminiConfigured ? '(Ready)' : '(Fallback Ready)'}
               </option>
-              <option value="deterministic_fallback">Deterministic Engine (Instant)</option>
+              <option value="deterministic_fallback" className="bg-[#0B0C0E] text-white">
+                Deterministic Engine (Instant)
+              </option>
             </select>
           </div>
 

@@ -1,12 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Cloud,
   Compass,
   Cpu,
+  Loader2,
   LogOut,
+  Pencil,
   ShieldCheck,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ExecutionMethod, UserProfile } from '../types/assurance';
@@ -14,9 +18,11 @@ import type { ExecutionMethod, UserProfile } from '../types/assurance';
 interface SettingsViewProps {
   user: User;
   profile: UserProfile | null;
+  displayName: string;
   geminiConfigured: boolean;
   defaultExecutionMode: ExecutionMethod;
   onChangeDefaultMode: (mode: ExecutionMethod) => void;
+  onUpdateDisplayName: (nextName: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onReplayTour: () => void;
 }
@@ -24,15 +30,51 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   user,
   profile,
+  displayName,
   geminiConfigured,
   defaultExecutionMode,
   onChangeDefaultMode,
+  onUpdateDisplayName,
   onSignOut,
   onReplayTour,
 }) => {
   const isGoogleAccount =
     profile?.authProvider === 'google' ||
     user.providerData.some((p) => p.providerId === 'google.com');
+
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(displayName);
+  const [savingName, setSavingName] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
+
+  const openEditName = () => {
+    setNameDraft(displayName === 'Valence Member' ? '' : displayName);
+    setNameError(null);
+    setEditingName(true);
+  };
+
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = nameDraft.trim();
+    if (trimmed.length < 2) {
+      setNameError('Enter at least 2 characters for your display name.');
+      return;
+    }
+    if (trimmed.includes('@')) {
+      setNameError('Please enter your name rather than an email address.');
+      return;
+    }
+    setSavingName(true);
+    setNameError(null);
+    try {
+      await onUpdateDisplayName(trimmed);
+      setEditingName(false);
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : 'Unable to update display name right now.');
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -44,15 +86,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Account & Cloud Persistence */}
-      <div className="surface-panel rounded-xl p-6 space-y-4">
+      <div className="surface-panel rounded-xl p-5 sm:p-6 space-y-4">
         <div className="flex items-start gap-3.5">
           <div className="w-10 h-10 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0">
             <UserIcon className="w-5 h-5 text-white" />
           </div>
           <div className="flex-1 min-w-0">
-            <h2 className="text-[15.5px] font-semibold text-white">
-              {profile?.displayName || user.displayName || 'Valence Account'}
-            </h2>
+            {editingName ? (
+              <form onSubmit={handleSaveName} className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={80}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setEditingName(false);
+                        setNameError(null);
+                      }
+                    }}
+                    placeholder="Your full name"
+                    aria-label="Display name"
+                    className="flex-1 min-w-[180px] rounded-lg bg-[#0B0C0E] border border-white/20 px-3 py-1.5 text-[14px] text-white placeholder-[#6E7685] focus:outline-none focus:border-white/40"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingName}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-50 text-[12.5px] font-semibold transition-colors cursor-pointer"
+                  >
+                    {savingName ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Save</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingName}
+                    onClick={() => {
+                      setEditingName(false);
+                      setNameError(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] text-[#C8CFD9] transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+                {nameError && <p className="text-[12px] text-red-400">{nameError}</p>}
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-[15.5px] font-semibold text-white truncate">{displayName}</h2>
+                <button
+                  type="button"
+                  onClick={openEditName}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.08] text-[11.5px] text-[#C8CFD9] hover:text-white transition-colors cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>Edit Name</span>
+                </button>
+              </div>
+            )}
             <p className="text-[13px] text-[#9BA3B2] mt-0.5 truncate">{user.email}</p>
             <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px]">
               <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
@@ -90,7 +188,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Evaluation Engine Preferences */}
-      <div className="surface-panel rounded-xl p-6 space-y-4">
+      <div className="surface-panel rounded-xl p-5 sm:p-6 space-y-4">
         <div className="flex items-center gap-2.5">
           <Cpu className="w-4 h-4 text-[#D1D5DB]" />
           <h2 className="text-[15.5px] font-semibold text-white">Default Evaluation Engine</h2>
@@ -112,34 +210,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
+            aria-pressed={defaultExecutionMode === 'live_gemini'}
             onClick={() => onChangeDefaultMode('live_gemini')}
-            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+            className={`text-left rounded-xl p-4 border transition-all duration-200 cursor-pointer ${
               defaultExecutionMode === 'live_gemini'
-                ? 'bg-white/[0.08] border-white/25'
+                ? 'bg-emerald-500/[0.07] border-emerald-500/60 shadow-[0_0_0_1px_rgba(16,185,129,0.25)]'
                 : 'bg-[#0C0E11] border-white/[0.07] hover:border-white/15'
             }`}
           >
-            <div className="text-[13.5px] font-semibold text-white">
-              Live AI Evaluation + Auto Fallback
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-[13.5px] font-semibold text-white">
+                Live AI Evaluation + Auto Fallback
+              </div>
+              {defaultExecutionMode === 'live_gemini' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                  Active
+                </span>
+              )}
             </div>
-            <p className="text-[12px] text-[#8E96A5] mt-1">
+            <p className="text-[12px] text-[#8E96A5] mt-1.5">
               Runs your agent configuration and isolated LLM-as-a-Judge with live model scoring, falling back seamlessly to deterministic rules when needed.
             </p>
           </button>
 
           <button
             type="button"
+            aria-pressed={defaultExecutionMode === 'deterministic_fallback'}
             onClick={() => onChangeDefaultMode('deterministic_fallback')}
-            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+            className={`text-left rounded-xl p-4 border transition-all duration-200 cursor-pointer ${
               defaultExecutionMode === 'deterministic_fallback'
-                ? 'bg-white/[0.08] border-white/25'
+                ? 'bg-emerald-500/[0.07] border-emerald-500/60 shadow-[0_0_0_1px_rgba(16,185,129,0.25)]'
                 : 'bg-[#0C0E11] border-white/[0.07] hover:border-white/15'
             }`}
           >
-            <div className="text-[13.5px] font-semibold text-white">
-              Deterministic Engine (Fast)
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-[13.5px] font-semibold text-white">
+                Deterministic Engine (Fast)
+              </div>
+              {defaultExecutionMode === 'deterministic_fallback' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                  Active
+                </span>
+              )}
             </div>
-            <p className="text-[12px] text-[#8E96A5] mt-1">
+            <p className="text-[12px] text-[#8E96A5] mt-1.5">
               Executes reproducible local agent profiles and deterministic rule + rubric checks instantaneously.
             </p>
           </button>

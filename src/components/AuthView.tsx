@@ -145,7 +145,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         profile = await createUserProfile({
           uid: user.uid,
           email: user.email || trimmedEmail,
-          displayName: user.displayName || trimmedEmail.split('@')[0],
+          displayName: user.displayName || 'Valence Member',
           authProvider: 'password',
           otpVerified: true,
           tourCompleted: false,
@@ -341,7 +341,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         profile = await createUserProfile({
           uid: user.uid,
           email: user.email || '',
-          displayName: user.displayName || user.email?.split('@')[0] || 'Valence User',
+          displayName: user.displayName || 'Valence Member',
           authProvider: 'google',
           otpVerified: true,
           tourCompleted: false,
