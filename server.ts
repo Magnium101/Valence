@@ -8,6 +8,7 @@ import { runSampleAgent } from './server/sampleAgent.ts';
 import { runIsolatedJudge } from './server/llmJudge.ts';
 import { generateTestCasesFromTraces, validateTracePayload } from './server/traceService.ts';
 import { buildReportRecommendations, compareEvaluationRuns } from './server/regressionService.ts';
+import { hasSmtpConfig, issueEmailOtp, verifyEmailOtp } from './server/otpService.ts';
 import type {
   AgentVersion,
   EvalResult,
@@ -32,9 +33,48 @@ async function startServer() {
     res.json({
       status: 'ok',
       geminiConfigured: hasGeminiApiKey(),
+      smtpConfigured: hasSmtpConfig(),
       defaultModel: 'gemini-4-hydrogen',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // One-time 6-digit email OTP for registration and password reset only
+  app.post('/api/auth/send-otp', async (req, res) => {
+    try {
+      const { email, purpose } = req.body ?? {};
+      const result = await issueEmailOtp(email, purpose);
+      if (!result.sent) {
+        const status = result.cooldownSeconds ? 429 : 400;
+        res.status(status).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        sent: false,
+        delivery: 'local_preview',
+        expiresInSeconds: 0,
+        error: err instanceof Error ? err.message : 'Unable to send verification code.',
+      });
+    }
+  });
+
+  app.post('/api/auth/verify-otp', (req, res) => {
+    try {
+      const { email, purpose, code } = req.body ?? {};
+      const result = verifyEmailOtp(email, purpose, code);
+      if (!result.verified) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        verified: false,
+        error: err instanceof Error ? err.message : 'Verification failed.',
+      });
+    }
   });
 
   // Validate uploaded JSON trace dataset

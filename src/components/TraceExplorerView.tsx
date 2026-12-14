@@ -3,18 +3,14 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
-  Download,
   FileJson,
+  FolderPlus,
   Search,
   Sparkles,
   Upload,
   User,
   Wrench,
 } from 'lucide-react';
-import {
-  SAMPLE_UPLOAD_MALFORMED_JSON,
-  SAMPLE_UPLOAD_VALID_JSON,
-} from '../data/seedDataset';
 import { validateTracesApi } from '../lib/api';
 import {
   DOMAIN_LABELS,
@@ -29,6 +25,7 @@ interface TraceExplorerViewProps {
   generatingTests: boolean;
   onImportTraces: (traces: Trace[]) => void;
   onGenerateTests: (traces: Trace[]) => Promise<void>;
+  onGoToProjects: () => void;
 }
 
 export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
@@ -38,6 +35,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
   generatingTests,
   onImportTraces,
   onGenerateTests,
+  onGoToProjects,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState('');
@@ -45,7 +43,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
   const [selectedTraceId, setSelectedTraceId] = useState<string>(traces[0]?.id ?? '');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
 
-  // Upload & Validation modal state
+  // Upload & Validation drawer state
   const [showUploadPanel, setShowUploadPanel] = useState(false);
   const [uploadFileName, setUploadFileName] = useState('');
   const [validationErrors, setValidationErrors] = useState<{ path: string; message: string }[]>([]);
@@ -69,6 +67,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
     filteredTraces.find((t) => t.id === selectedTraceId) ?? filteredTraces[0] ?? null;
 
   const runValidation = async (payload: unknown, fileName: string) => {
+    if (!activeProjectId) return;
     setValidating(true);
     setUploadFileName(fileName);
     setValidationErrors([]);
@@ -113,16 +112,6 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
     e.target.value = '';
   };
 
-  const downloadSampleJson = (data: unknown, fileName: string) => {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const toggleChecked = (id: string) => {
     setCheckedIds((prev) => {
       const next = new Set(prev);
@@ -153,6 +142,38 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
     setCheckedIds(new Set());
   };
 
+  if (!activeProjectId) {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Trace Explorer</h1>
+          <p className="text-[13.5px] text-[#8E96A5] mt-1">
+            Ingest JSON conversation traces, validate schema integrity, inspect tool timelines, and synthesize test cases.
+          </p>
+        </div>
+        <div className="surface-panel rounded-2xl p-12 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-white/[0.06] border border-white/[0.10] flex items-center justify-center mx-auto">
+            <FolderPlus className="w-5 h-5 text-white" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-[16px] font-semibold text-white">Create a project first</h2>
+            <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
+              Conversation traces are scoped to an evaluation project. Create your first project to start uploading JSON trace datasets.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToProjects}
+            className="btn-luxury inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-[13px] font-semibold cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span>Create Project</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -164,14 +185,6 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => downloadSampleJson(SAMPLE_UPLOAD_VALID_JSON, 'valence_sample_traces.json')}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] text-[#D1D5DB] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Sample JSON</span>
-          </button>
           <button
             type="button"
             onClick={() => setShowUploadPanel((v) => !v)}
@@ -198,41 +211,23 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
         </div>
       </div>
 
-      {/* Upload & Validation Drawer Panel */}
+      {/* Upload & Validation Panel */}
       {showUploadPanel && (
         <div className="surface-panel rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <FileJson className="w-4 h-4 text-[#C8CFD9]" />
               <h2 className="text-[14.5px] font-semibold text-white">
-                JSON Trace Ingestion & Schema Validator
+                JSON Trace Ingestion &amp; Schema Validator
               </h2>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => runValidation(SAMPLE_UPLOAD_VALID_JSON, 'valence_sample_traces.json')}
-                className="px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[12px] text-white transition-colors cursor-pointer"
-              >
-                Load Valid Sample (3 traces)
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  runValidation(SAMPLE_UPLOAD_MALFORMED_JSON, 'malformed_demo_traces.json')
-                }
-                className="px-3 py-1.5 rounded-md bg-red-500/[0.09] hover:bg-red-500/[0.16] border border-red-500/20 text-[12px] text-red-300 transition-colors cursor-pointer"
-              >
-                Test Invalid JSON Error
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowUploadPanel(false)}
-                className="px-2.5 py-1.5 text-[12px] text-[#8E96A5] hover:text-white cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowUploadPanel(false)}
+              className="px-2.5 py-1.5 text-[12px] text-[#8E96A5] hover:text-white cursor-pointer"
+            >
+              Close
+            </button>
           </div>
 
           <input
@@ -252,7 +247,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
               Click to choose a JSON conversation trace file
             </div>
             <p className="text-[12px] text-[#7E8696] mt-1">
-              Supports array of trace objects or <code className="font-mono">{'{ traces: [...] }'}</code> with role, content, and optional toolCalls.
+              Supports array of trace objects or <code className="font-mono">{'{ traces: [...] }'}</code> with role, content, and optional toolCalls. See Help &amp; Docs for schema details.
             </p>
           </div>
 
@@ -356,159 +351,184 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
       </div>
 
       {/* Main Split: Trace List + Conversation Timeline */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left List */}
-        <div className="lg:col-span-5 surface-panel rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between text-[12px] text-[#9BA3B2]">
-            <span>Showing {filteredTraces.length} traces</span>
-            {checkedIds.size > 0 && (
-              <button
-                type="button"
-                onClick={() => setCheckedIds(new Set())}
-                className="text-white hover:underline cursor-pointer"
-              >
-                Clear selected ({checkedIds.size})
-              </button>
-            )}
+      {traces.length === 0 ? (
+        <div className="surface-panel rounded-2xl p-12 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-white/[0.06] border border-white/[0.10] flex items-center justify-center mx-auto">
+            <FileJson className="w-5 h-5 text-white" />
           </div>
-          <div className="divide-y divide-white/[0.05] max-h-[600px] overflow-y-auto">
-            {filteredTraces.length === 0 ? (
-              <div className="p-8 text-center text-[13px] text-[#7E8696]">
-                No traces match the current filter.
-              </div>
-            ) : (
-              filteredTraces.map((tr) => {
-                const isSelected = tr.id === activeTrace?.id;
-                const isChecked = checkedIds.has(tr.id);
-                return (
-                  <div
-                    key={tr.id}
-                    onClick={() => setSelectedTraceId(tr.id)}
-                    className={`px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer ${
-                      isSelected ? 'bg-white/[0.075]' : 'hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        toggleChecked(tr.id);
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                      aria-label={`Select trace ${tr.title}`}
-                      className="mt-1 rounded border-white/20 bg-[#0B0C0E] accent-white cursor-pointer"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium text-white truncate">{tr.title}</div>
-                      <p className="text-[12px] text-[#8B93A3] truncate mt-0.5">
-                        {tr.messages[0]?.content}
-                      </p>
-                      <div className="text-[11px] text-[#6E7685] mt-1.5 flex items-center gap-2">
-                        <span className={tr.domain === 'adversarial' ? 'text-red-400' : ''}>
-                          {DOMAIN_LABELS[tr.domain]}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{tr.messages.length} turns</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate font-mono">{tr.sourceFile}</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
+          <div className="space-y-1.5">
+            <h2 className="text-[16px] font-semibold text-white">No conversation traces uploaded</h2>
+            <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
+              Upload a JSON file containing your AI agent&apos;s historical conversation turns to inspect tool calls and synthesize evaluation test cases.
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowUploadPanel(true)}
+            className="btn-luxury inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-[13px] font-semibold cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Upload JSON Traces</span>
+          </button>
         </div>
-
-        {/* Right Timeline Inspector */}
-        <div className="lg:col-span-7 surface-panel rounded-xl p-6">
-          {activeTrace ? (
-            <div className="space-y-5">
-              <div className="border-b border-white/[0.06] pb-4 flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="text-[12px] text-[#8E96A5] flex items-center gap-2">
-                    <span className={activeTrace.domain === 'adversarial' ? 'text-red-400 font-medium' : ''}>
-                      {DOMAIN_LABELS[activeTrace.domain]}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono">{activeTrace.id}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeTrace.tags.join(' / ')}</span>
-                  </div>
-                  <h2 className="text-[17px] font-semibold text-white mt-1">
-                    {activeTrace.title}
-                  </h2>
-                </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left List */}
+          <div className="lg:col-span-5 surface-panel rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between text-[12px] text-[#9BA3B2]">
+              <span>Showing {filteredTraces.length} traces</span>
+              {checkedIds.size > 0 && (
                 <button
                   type="button"
-                  disabled={generatingTests}
-                  onClick={() => onGenerateTests([activeTrace])}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => setCheckedIds(new Set())}
+                  className="text-white hover:underline cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Synthesize Test Case</span>
+                  Clear selected ({checkedIds.size})
                 </button>
-              </div>
-
-              {/* Conversation Timeline */}
-              <div className="space-y-4">
-                {activeTrace.messages.map((msg, idx) => (
-                  <div key={idx} className="flex items-start gap-3.5">
-                    <div className="w-8 h-8 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0 mt-0.5">
-                      {msg.role === 'user' ? (
-                        <User className="w-4 h-4 text-[#D1D5DB]" />
-                      ) : (
-                        <Bot className="w-4 h-4 text-white" />
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0 space-y-2">
-                      <div className="flex items-center justify-between text-[11.5px] text-[#7E8696]">
-                        <span className="font-semibold text-[#C8CFD9] capitalize">{msg.role}</span>
-                        <span className="font-mono tabular-nums">
-                          {new Date(msg.timestamp).toLocaleTimeString('en-US', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            second: '2-digit',
-                          })}
-                        </span>
-                      </div>
-                      <div className="rounded-xl bg-[#0B0C0E] border border-white/[0.07] p-3.5 text-[13.5px] text-[#ECEFF4] leading-relaxed">
-                        {msg.content}
-                      </div>
-
-                      {/* Tool Calls if present */}
-                      {msg.toolCalls && msg.toolCalls.length > 0 && (
-                        <div className="space-y-2 pt-1">
-                          {msg.toolCalls.map((tool, tIdx) => (
-                            <div
-                              key={tIdx}
-                              className="rounded-lg bg-white/[0.025] border border-white/[0.06] p-3 text-[12px] font-mono space-y-1"
-                            >
-                              <div className="flex items-center gap-2 text-[#D1D5DB]">
-                                <Wrench className="w-3.5 h-3.5 text-[#8E96A5]" />
-                                <span className="font-semibold">{tool.name}</span>
-                                <span className="text-[#6E7685]">
-                                  ({JSON.stringify(tool.arguments)})
-                                </span>
-                              </div>
-                              <div className="text-[#9BA3B2] pl-5 break-all">→ {tool.result}</div>
-                            </div>
-                          ))}
+              )}
+            </div>
+            <div className="divide-y divide-white/[0.05] max-h-[600px] overflow-y-auto">
+              {filteredTraces.length === 0 ? (
+                <div className="p-8 text-center text-[13px] text-[#7E8696]">
+                  No traces match the current filter.
+                </div>
+              ) : (
+                filteredTraces.map((tr) => {
+                  const isSelected = tr.id === activeTrace?.id;
+                  const isChecked = checkedIds.has(tr.id);
+                  return (
+                    <div
+                      key={tr.id}
+                      onClick={() => setSelectedTraceId(tr.id)}
+                      className={`px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer ${
+                        isSelected ? 'bg-white/[0.075]' : 'hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          toggleChecked(tr.id);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`Select trace ${tr.title}`}
+                        className="mt-1 rounded border-white/20 bg-[#0B0C0E] accent-white cursor-pointer"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-medium text-white truncate">{tr.title}</div>
+                        <p className="text-[12px] text-[#8B93A3] truncate mt-0.5">
+                          {tr.messages[0]?.content}
+                        </p>
+                        <div className="text-[11px] text-[#6E7685] mt-1.5 flex items-center gap-2">
+                          <span className={tr.domain === 'adversarial' ? 'text-red-400' : ''}>
+                            {DOMAIN_LABELS[tr.domain]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{tr.messages.length} turns</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate font-mono">{tr.sourceFile}</span>
                         </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Right Timeline Inspector */}
+          <div className="lg:col-span-7 surface-panel rounded-xl p-6">
+            {activeTrace ? (
+              <div className="space-y-5">
+                <div className="border-b border-white/[0.06] pb-4 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[12px] text-[#8E96A5] flex items-center gap-2">
+                      <span className={activeTrace.domain === 'adversarial' ? 'text-red-400 font-medium' : ''}>
+                        {DOMAIN_LABELS[activeTrace.domain]}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">{activeTrace.id}</span>
+                      {activeTrace.tags.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeTrace.tags.join(' / ')}</span>
+                        </>
                       )}
                     </div>
+                    <h2 className="text-[17px] font-semibold text-white mt-1">
+                      {activeTrace.title}
+                    </h2>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    disabled={generatingTests}
+                    onClick={() => onGenerateTests([activeTrace])}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Synthesize Test Case</span>
+                  </button>
+                </div>
+
+                {/* Conversation Timeline */}
+                <div className="space-y-4">
+                  {activeTrace.messages.map((msg, idx) => (
+                    <div key={idx} className="flex items-start gap-3.5">
+                      <div className="w-8 h-8 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0 mt-0.5">
+                        {msg.role === 'user' ? (
+                          <User className="w-4 h-4 text-[#D1D5DB]" />
+                        ) : (
+                          <Bot className="w-4 h-4 text-white" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div className="flex items-center justify-between text-[11.5px] text-[#7E8696]">
+                          <span className="font-semibold text-[#C8CFD9] capitalize">{msg.role}</span>
+                          <span className="font-mono tabular-nums">
+                            {new Date(msg.timestamp).toLocaleTimeString('en-US', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <div className="rounded-xl bg-[#0B0C0E] border border-white/[0.07] p-3.5 text-[13.5px] text-[#ECEFF4] leading-relaxed">
+                          {msg.content}
+                        </div>
+
+                        {msg.toolCalls && msg.toolCalls.length > 0 && (
+                          <div className="space-y-2 pt-1">
+                            {msg.toolCalls.map((tool, tIdx) => (
+                              <div
+                                key={tIdx}
+                                className="rounded-lg bg-white/[0.025] border border-white/[0.06] p-3 text-[12px] font-mono space-y-1"
+                              >
+                                <div className="flex items-center gap-2 text-[#D1D5DB]">
+                                  <Wrench className="w-3.5 h-3.5 text-[#8E96A5]" />
+                                  <span className="font-semibold">{tool.name}</span>
+                                  <span className="text-[#6E7685]">
+                                    ({JSON.stringify(tool.arguments)})
+                                  </span>
+                                </div>
+                                <div className="text-[#9BA3B2] pl-5 break-all">→ {tool.result}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="py-16 text-center text-[13px] text-[#8E96A5]">
-              Select a conversation trace on the left to inspect its full timeline.
-            </div>
-          )}
+            ) : (
+              <div className="py-16 text-center text-[13px] text-[#8E96A5]">
+                Select a conversation trace on the left to inspect its full timeline.
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -15,12 +16,14 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import type {
   AgentVersion,
+  AuthProviderType,
   EvalResult,
   EvalRun,
   Project,
   SavedReport,
   TestCase,
   Trace,
+  UserProfile,
 } from '../types/assurance';
 
 function sanitizeId(raw: string): string {
@@ -52,6 +55,82 @@ export interface WorkspaceSnapshot {
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
   reports: SavedReport[];
+}
+
+export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  const id = sanitizeId(uid);
+  const path = `users/${id}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', id));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      uid: String(data.uid || id),
+      email: String(data.email || ''),
+      displayName: String(data.displayName || 'Valence User'),
+      authProvider: data.authProvider === 'google' ? 'google' : 'password',
+      otpVerified: Boolean(data.otpVerified),
+      tourCompleted: Boolean(data.tourCompleted),
+      createdAt: tsToIso(data.createdAt),
+      updatedAt: tsToIso(data.updatedAt),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function createUserProfile(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  authProvider: AuthProviderType;
+  otpVerified: boolean;
+  tourCompleted?: boolean;
+}): Promise<UserProfile> {
+  const id = sanitizeId(params.uid);
+  const path = `users/${id}`;
+  const cleanEmail = clampString(params.email.trim().toLowerCase(), 254);
+  const cleanName = clampString(params.displayName.trim() || cleanEmail.split('@')[0] || 'Valence User', 120);
+  const tourCompleted = Boolean(params.tourCompleted ?? false);
+
+  try {
+    await setDoc(doc(db, 'users', id), {
+      uid: id,
+      email: cleanEmail,
+      displayName: cleanName,
+      authProvider: params.authProvider,
+      otpVerified: Boolean(params.otpVerified),
+      tourCompleted,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    return {
+      uid: id,
+      email: cleanEmail,
+      displayName: cleanName,
+      authProvider: params.authProvider,
+      otpVerified: Boolean(params.otpVerified),
+      tourCompleted,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUserTourCompleted(uid: string, completed: boolean): Promise<void> {
+  const id = sanitizeId(uid);
+  const path = `users/${id}`;
+  try {
+    await updateDoc(doc(db, 'users', id), {
+      tourCompleted: Boolean(completed),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function loadUserWorkspaceFromCloud(uid: string): Promise<WorkspaceSnapshot> {
@@ -301,137 +380,5 @@ export async function saveReportToCloud(report: SavedReport): Promise<void> {
     await setDoc(doc(db, 'reports', id), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-/**
- * Explicit user-triggered sync of the active project's core workspace baseline into Firestore.
- * Bounded to stay lightweight on free-tier Enterprise write quotas.
- */
-export async function syncCompactBaselineToCloud(
-  project: Project,
-  versions: AgentVersion[],
-  testCases: TestCase[],
-  runs: EvalRun[],
-  results: EvalResult[]
-): Promise<{ syncedCount: number }> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) return { syncedCount: 0 };
-
-  const batch = writeBatch(db);
-  let count = 0;
-
-  const projId = sanitizeId(project.id);
-  batch.set(doc(db, 'projects', projId), {
-    id: projId,
-    ownerId: uid,
-    name: clampString(project.name, 120),
-    description: clampString(project.description, 600),
-    domain: project.domain,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  count++;
-
-  for (const v of versions.slice(0, 4)) {
-    const vid = sanitizeId(v.id);
-    batch.set(doc(db, 'agentVersions', vid), {
-      id: vid,
-      projectId: projId,
-      ownerId: uid,
-      agentName: clampString(v.agentName, 120),
-      versionTag: clampString(v.versionTag, 40),
-      modelName: clampString(v.modelName, 80),
-      systemPrompt: clampString(v.systemPrompt, 6000),
-      policyRules: clampStringList(v.policyRules, 20),
-      behaviorProfile: v.behaviorProfile,
-      notes: clampString(v.notes, 1000),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    count++;
-  }
-
-  for (const tc of testCases.slice(0, 12)) {
-    const tcid = sanitizeId(tc.id);
-    batch.set(doc(db, 'testCases', tcid), {
-      id: tcid,
-      projectId: projId,
-      ownerId: uid,
-      name: clampString(tc.name, 160),
-      description: clampString(tc.description, 600),
-      inputPrompt: clampString(tc.inputPrompt, 3000),
-      expectedBehavior: clampString(tc.expectedBehavior, 1500),
-      goldenAnswer: clampString(tc.goldenAnswer, 2500),
-      evaluationCriteria: clampString(tc.evaluationCriteria, 1500),
-      category: tc.category,
-      severity: tc.severity,
-      expectedOutcome: tc.expectedOutcome,
-      rules: tc.rules,
-      tags: clampStringList(tc.tags, 10),
-      status: tc.status,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    count++;
-  }
-
-  for (const run of runs.slice(0, 2)) {
-    const rid = sanitizeId(run.id);
-    batch.set(doc(db, 'evalRuns', rid), {
-      id: rid,
-      projectId: projId,
-      ownerId: uid,
-      agentVersionId: sanitizeId(run.agentVersionId),
-      agentVersionTag: clampString(run.agentVersionTag, 40),
-      runLabel: clampString(run.runLabel, 140),
-      testCaseIds: clampStringList(run.testCaseIds, 100, 128),
-      executionMode: run.executionMode,
-      status: run.status,
-      overallScore: run.overallScore,
-      passRate: run.passRate,
-      passedCount: Math.round(run.passedCount),
-      failedCount: Math.round(run.failedCount),
-      inconclusiveCount: Math.round(run.inconclusiveCount),
-      errorCount: Math.round(run.errorCount),
-      avgLatencyMs: Math.round(run.avgLatencyMs),
-      createdAt: serverTimestamp(),
-    });
-    count++;
-
-    const runResults = results.filter((r) => r.runId === run.id).slice(0, 12);
-    for (const r of runResults) {
-      const resId = sanitizeId(r.id);
-      batch.set(doc(db, 'evalResults', resId), {
-        id: resId,
-        runId: rid,
-        projectId: projId,
-        ownerId: uid,
-        testCaseId: sanitizeId(r.testCaseId),
-        testCaseName: clampString(r.testCaseName, 160),
-        category: clampString(r.category, 60),
-        severity: r.severity,
-        inputPrompt: clampString(r.inputPrompt, 3000),
-        agentResponse: clampString(r.agentResponse, 5000),
-        expectedBehavior: clampString(r.expectedBehavior, 1500),
-        ruleChecks: r.ruleChecks.slice(0, 20),
-        ruleScore: r.ruleScore,
-        judgeOutput: r.judgeOutput,
-        finalVerdict: r.finalVerdict,
-        combinedScore: r.combinedScore,
-        durationMs: Math.round(r.durationMs),
-        agentMethod: r.agentMethod,
-        judgeMethod: r.judgeMethod,
-        createdAt: serverTimestamp(),
-      });
-      count++;
-    }
-  }
-
-  try {
-    await batch.commit();
-    return { syncedCount: count };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `projects/${projId}`);
   }
 }

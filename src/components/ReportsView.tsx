@@ -108,7 +108,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (!targetRun || !reportData) return '';
     const lines = [
       `# Valence Agent Assurance Report`,
-      `**Project:** ${project?.name ?? 'Customer Support Assistant'}`,
+      `**Project:** ${project?.name ?? 'Evaluation Project'}`,
       `**Target Run:** ${targetRun.runLabel} (${targetRun.agentVersionTag})`,
       `**Run ID:** ${targetRun.id}`,
       `**Execution Method:** ${targetRun.executionMode}`,
@@ -176,6 +176,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       createdAt: new Date().toISOString(),
     });
   };
+
+  if (evalRuns.length === 0) {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Assurance Reports</h1>
+          <p className="text-[13.5px] text-[#8E96A5] mt-1">
+            Compile audit-ready evaluation summaries, adversarial safety outcomes, regression evidence, and exportable reports.
+          </p>
+        </div>
+        <div className="surface-panel rounded-2xl p-12 text-center space-y-2.5">
+          <h2 className="text-[16px] font-semibold text-white">No reports available yet</h2>
+          <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
+            Complete an evaluation run to generate audit-ready executive summaries and exportable Markdown or JSON reports.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -283,7 +302,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 VALENCE ASSURANCE REPORT · {targetRun.id}
               </div>
               <h2 className="text-2xl font-bold text-white mt-1">
-                {project?.name ?? 'Customer Support Assistant'} — {targetRun.agentVersionTag}
+                {project?.name ?? 'Evaluation Project'} — {targetRun.agentVersionTag}
               </h2>
               <p className="text-[13px] text-[#9BA3B2] mt-1">
                 Run: {targetRun.runLabel} · Engine:{' '}

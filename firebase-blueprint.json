@@ -1,5 +1,21 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile storing authentication provider metadata, registration OTP verification status, and onboarding tour state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authProvider": { "type": "string", "enum": ["google", "password"] },
+        "otpVerified": { "type": "boolean" },
+        "tourCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "authProvider", "otpVerified", "tourCompleted", "createdAt", "updatedAt"]
+    },
     "Project": {
       "title": "Project",
       "description": "An evaluation project grouping AI agent versions, traces, test cases, runs, and assurance reports.",
@@ -150,6 +166,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles storing auth provider metadata, OTP verification state, and onboarding tour completion."
+    },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },
       "description": "User-owned evaluation projects."

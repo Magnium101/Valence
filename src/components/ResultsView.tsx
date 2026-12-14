@@ -56,6 +56,25 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       });
   }, [activeRun, evalResults, verdictFilter, search]);
 
+  if (sortedRuns.length === 0) {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Results &amp; Evaluation Trace Viewer</h1>
+          <p className="text-[13.5px] text-[#8E96A5] mt-1">
+            Inspect per-test execution traces, deterministic rule outcomes, and isolated judge evidence.
+          </p>
+        </div>
+        <div className="surface-panel rounded-2xl p-12 text-center space-y-2.5">
+          <h2 className="text-[16px] font-semibold text-white">No evaluation runs recorded yet</h2>
+          <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
+            Execute a test suite in Run Evaluations to inspect per-scenario deterministic checks, isolated judge scores, and full response forensics.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">

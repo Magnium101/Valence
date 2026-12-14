@@ -113,13 +113,20 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
         </div>
         <button
           type="button"
+          disabled={!activeProjectId}
           onClick={openNewCase}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>New Test Case</span>
         </button>
       </div>
+
+      {!activeProjectId && (
+        <div className="rounded-xl bg-white/[0.04] border border-white/[0.09] px-4 py-3 text-[13px] text-[#C8CFD9]">
+          Create a project in <span className="text-white font-medium">Projects</span> before creating or synthesizing test cases.
+        </div>
+      )}
 
       {/* Review Banner if drafts exist */}
       {draftCount > 0 && (

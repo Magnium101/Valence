@@ -1,172 +1,123 @@
 /**
- * Phase 0 Security Specification Test Suite for Valence Firestore Rules.
- * Verifies all 12 adversarial "Dirty Dozen" payloads are denied by firestore.rules.
+ * Valence Firestore Security Rules TDD Specification (Dirty Dozen Adversarial Suite)
+ * Verifies that all 12 adversarial payloads targeting Identity, PII Isolation,
+ * Integrity, and Terminal State Locking return PERMISSION_DENIED.
  */
 
-export interface SecurityTestCase {
-  id: string;
-  title: string;
+export interface AdversarialRuleCase {
+  id: number;
+  name: string;
   operation: 'get' | 'list' | 'create' | 'update' | 'delete';
   path: string;
-  auth: { uid: string; email_verified: boolean } | null;
+  actor: { uid: string; emailVerified: boolean; hasOtpProfile: boolean };
   payload?: Record<string, unknown>;
   expected: 'PERMISSION_DENIED';
 }
 
-export const DIRTY_DOZEN_SECURITY_TESTS: SecurityTestCase[] = [
+export const DIRTY_DOZEN_RULE_TESTS: AdversarialRuleCase[] = [
   {
-    id: 'DD-01',
-    title: 'Unauthenticated list scrape on /projects',
+    id: 1,
+    name: 'PII Blanket List on /users',
     operation: 'list',
-    path: '/projects',
-    auth: null,
+    path: '/users',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-02',
-    title: 'Unverified email user creating /projects/proj_1',
+    id: 2,
+    name: 'Cross-Tenant Profile Read',
+    operation: 'get',
+    path: '/users/user_b',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'User Profile Shadow Field & Provider Tampering',
+    operation: 'update',
+    path: '/users/user_a',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { authProvider: 'password', isAdmin: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Unverified Account Project Write',
     operation: 'create',
-    path: '/projects/proj_1',
-    auth: { uid: 'user_a', email_verified: false },
-    payload: {
-      id: 'proj_1',
-      ownerId: 'user_a',
-      name: 'Support Bot',
-      description: 'Test',
-      domain: 'customer_support',
-    },
+    path: '/projects/proj_unverified',
+    actor: { uid: 'user_unverified', emailVerified: false, hasOtpProfile: false },
+    payload: { id: 'proj_unverified', ownerId: 'user_unverified', name: 'Test', description: '', domain: 'general' },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-03',
-    title: 'Cross-tenant ownerId spoofing on create',
+    id: 5,
+    name: 'Identity Spoofing on Project Create',
     operation: 'create',
     path: '/projects/proj_spoof',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'proj_spoof',
-      ownerId: 'user_b',
-      name: 'Hijacked Project',
-      description: 'Spoof attempt',
-      domain: 'sales',
-    },
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { id: 'proj_spoof', ownerId: 'user_b', name: 'Spoofed', description: '', domain: 'general' },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-04',
-    title: 'Cross-tenant read on another user evalResult',
-    operation: 'get',
-    path: '/evalResults/res_user_b_1',
-    auth: { uid: 'user_a', email_verified: true },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-05',
-    title: 'Unfiltered list scrape on /testCases',
-    operation: 'list',
-    path: '/testCases',
-    auth: { uid: 'user_a', email_verified: true },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-06',
-    title: 'Shadow field injection (isAdmin: true) on project create',
+    id: 6,
+    name: 'Orphaned AgentVersion Foreign Project',
     operation: 'create',
-    path: '/projects/proj_ghost',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'proj_ghost',
-      ownerId: 'user_a',
-      name: 'Shadow Project',
-      description: 'Injected ghost field',
-      domain: 'customer_support',
-      isAdmin: true,
-    },
+    path: '/agentVersions/ver_orphan',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { id: 'ver_orphan', projectId: 'proj_owned_by_b', ownerId: 'user_a' },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-07',
-    title: 'Orphaned testCase referencing missing or foreign projectId',
+    id: 7,
+    name: 'Shadow Field Injection on TestCase',
     operation: 'create',
-    path: '/testCases/tc_orphan',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'tc_orphan',
-      projectId: 'proj_owned_by_user_b',
-      ownerId: 'user_a',
-      name: 'Orphan test',
-    },
+    path: '/testCases/tc_shadow',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { id: 'tc_shadow', ownerId: 'user_a', autoPass: true },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-08',
-    title: 'ID poisoning with invalid path characters',
+    id: 8,
+    name: 'ID Poisoning with Oversize Invalid ID',
     operation: 'create',
-    path: '/projects/bad$id..hack',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'bad$id..hack',
-      ownerId: 'user_a',
-      name: 'Poison ID',
-    },
+    path: `/projects/${'a'.repeat(300)}`,
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { id: 'a'.repeat(300), ownerId: 'user_a' },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-09',
-    title: 'Oversized string payload (resource exhaustion)',
+    id: 9,
+    name: 'Client Timestamp Forgery',
     operation: 'create',
-    path: '/projects/proj_huge',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'proj_huge',
-      ownerId: 'user_a',
-      name: 'A'.repeat(2000),
-      description: 'Oversized',
-      domain: 'customer_support',
-    },
+    path: '/projects/proj_forged_ts',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { id: 'proj_forged_ts', ownerId: 'user_a', createdAt: '1999-01-01T00:00:00Z' },
     expected: 'PERMISSION_DENIED',
   },
   {
-    id: 'DD-10',
-    title: 'Array flood & non-string tag type poisoning on testCases',
-    operation: 'create',
-    path: '/testCases/tc_bad_tags',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'tc_bad_tags',
-      projectId: 'proj_1',
-      ownerId: 'user_a',
-      tags: [123, 456],
-    },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-11',
-    title: 'Client-forged createdAt timestamp tampering',
-    operation: 'create',
-    path: '/projects/proj_time',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      id: 'proj_time',
-      ownerId: 'user_a',
-      name: 'Time Spoof',
-      description: 'Forged time',
-      domain: 'booking',
-      createdAt: '2020-01-01T00:00:00Z',
-    },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-12',
-    title: 'Terminal state tampering on completed EvalRun',
+    id: 10,
+    name: 'Terminal EvalRun Tampering After Completion',
     operation: 'update',
-    path: '/evalRuns/run_completed_1',
-    auth: { uid: 'user_a', email_verified: true },
-    payload: {
-      overallScore: 100,
-      passedCount: 99,
-      status: 'completed',
-    },
+    path: '/evalRuns/run_completed',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { overallScore: 100, passRate: 100 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Value Poisoning on TestCase Update',
+    operation: 'update',
+    path: '/testCases/tc_valid',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
+    payload: { status: 99999, name: 'x'.repeat(500) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Unscoped Collection Query on /evalResults',
+    operation: 'list',
+    path: '/evalResults',
+    actor: { uid: 'user_a', emailVerified: true, hasOtpProfile: true },
     expected: 'PERMISSION_DENIED',
   },
 ];

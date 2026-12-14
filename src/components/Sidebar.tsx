@@ -98,12 +98,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {PRIMARY_NAV.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
+          const tourTargetMap: Partial<Record<NavSection, string>> = {
+            projects: 'tour-nav-projects',
+            traces: 'tour-nav-traces',
+            test_cases: 'tour-nav-test-cases',
+            runner: 'tour-nav-runner',
+            comparisons: 'tour-nav-comparisons',
+          };
           return (
             <button
               key={item.id}
               type="button"
+              data-tour-target={tourTargetMap[item.id]}
               onClick={() => handleNav(item.id)}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13.5px] font-medium transition-colors whitespace-nowrap ${
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-white/[0.085] text-white border border-white/[0.08] shadow-sm'
                   : 'text-[#9BA3B2] hover:text-white hover:bg-white/[0.04] border border-transparent'

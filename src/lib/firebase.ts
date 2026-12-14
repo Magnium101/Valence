@@ -1,5 +1,16 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  getAdditionalUserInfo,
+  getAuth,
+  GoogleAuthProvider,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -77,11 +88,66 @@ export async function testConnection(): Promise<boolean> {
 
 testConnection();
 
-export async function signInWithGoogle(): Promise<User> {
+export async function signInWithGoogle(): Promise<{ user: User; isNewUser: boolean }> {
   const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  const additional = getAdditionalUserInfo(result);
+  return {
+    user: result.user,
+    isNewUser: Boolean(additional?.isNewUser),
+  };
+}
+
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<User> {
+  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const trimmedName = displayName.trim();
+  if (trimmedName) {
+    await updateProfile(credential.user, { displayName: trimmedName });
+  }
+  return credential.user;
+}
+
+export async function signInWithEmailPassword(email: string, password: string): Promise<User> {
+  const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return credential.user;
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
+}
+
+export function mapFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not yet enabled in your Firebase Console. Go to Firebase Console -> Authentication -> Sign-in method -> enable Email/Password, or use Continue with Google.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead (or use Google Sign-In if you registered with Google).';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. If you originally created this account with Google, please use Continue with Google.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Use at least 8 characters with letters and numbers.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment before trying again.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before completing.';
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by the browser. Allow popups for this site and try again.';
+    default:
+      return error instanceof Error ? error.message : 'Authentication failed. Please try again.';
+  }
 }

@@ -125,6 +125,27 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
     );
   };
 
+  if (evalRuns.length < 2) {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Version Comparison &amp; Regression Analysis</h1>
+          <p className="text-[13.5px] text-[#8E96A5] mt-1">
+            Compare two agent runs over compatible test suites to isolate regressions, improvements, and behavioral diffs before release.
+          </p>
+        </div>
+        <div className="surface-panel rounded-2xl p-12 text-center space-y-2.5">
+          <h2 className="text-[16px] font-semibold text-white">
+            At least two evaluation runs are required to compare versions
+          </h2>
+          <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
+            You currently have {evalRuns.length} completed run{evalRuns.length === 1 ? '' : 's'}. Register a candidate agent version and run your test suite twice to unlock side-by-side regression diffs.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <div>

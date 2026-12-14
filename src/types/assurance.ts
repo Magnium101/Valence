@@ -17,6 +17,18 @@ export type TestStatus = 'draft' | 'approved' | 'archived';
 export type ExecutionMethod = 'live_gemini' | 'deterministic_fallback';
 export type FinalVerdict = 'passed' | 'failed' | 'inconclusive' | 'execution_error';
 export type BehaviorProfile = 'strict_v1' | 'expanded_v2' | 'custom';
+export type AuthProviderType = 'google' | 'password';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  authProvider: AuthProviderType;
+  otpVerified: boolean;
+  tourCompleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface Project {
   id: string;

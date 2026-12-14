@@ -2,105 +2,90 @@ import React from 'react';
 import {
   CheckCircle2,
   Cloud,
-  CloudOff,
+  Compass,
   Cpu,
-  Database,
-  LogIn,
   LogOut,
-  RotateCcw,
   ShieldCheck,
-  UploadCloud,
+  User as UserIcon,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { ExecutionMethod } from '../types/assurance';
+import type { ExecutionMethod, UserProfile } from '../types/assurance';
 
 interface SettingsViewProps {
-  user: User | null;
-  cloudSyncing: boolean;
+  user: User;
+  profile: UserProfile | null;
   geminiConfigured: boolean;
   defaultExecutionMode: ExecutionMethod;
   onChangeDefaultMode: (mode: ExecutionMethod) => void;
-  onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
-  onSyncDemoToCloud: () => Promise<void>;
-  onResetLocalDemo: () => void;
+  onReplayTour: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   user,
-  cloudSyncing,
+  profile,
   geminiConfigured,
   defaultExecutionMode,
   onChangeDefaultMode,
-  onSignIn,
   onSignOut,
-  onSyncDemoToCloud,
-  onResetLocalDemo,
+  onReplayTour,
 }) => {
+  const isGoogleAccount =
+    profile?.authProvider === 'google' ||
+    user.providerData.some((p) => p.providerId === 'google.com');
+
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-2xl font-bold text-white">Settings & Cloud Sync</h1>
+        <h1 className="text-2xl font-bold text-white">Settings &amp; Account</h1>
         <p className="text-[13.5px] text-[#8E96A5] mt-1">
-          Manage Firebase Firestore synchronization, Google Authentication, and default evaluation engine preferences.
+          Manage your Valence account security, cloud persistence, guided onboarding, and default evaluation engine preferences.
         </p>
       </div>
 
-      {/* Firebase Cloud Persistence */}
+      {/* Account & Cloud Persistence */}
       <div className="surface-panel rounded-xl p-6 space-y-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0">
-              {user ? (
-                <Cloud className="w-5 h-5 text-emerald-400" />
-              ) : (
-                <CloudOff className="w-5 h-5 text-[#8E96A5]" />
-              )}
-            </div>
-            <div>
-              <h2 className="text-[15.5px] font-semibold text-white">
-                Firebase Firestore Cloud Database
-              </h2>
-              <p className="text-[13px] text-[#9BA3B2] mt-0.5">
-                {user
-                  ? `Signed in as ${user.email}. New projects, agent versions, test cases, runs, and reports sync automatically under your isolated UID.`
-                  : 'Currently running with the local pre-seeded demo workspace. Sign in with Google to persist evaluations to Firebase Firestore across devices.'}
-              </p>
+        <div className="flex items-start gap-3.5">
+          <div className="w-10 h-10 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0">
+            <UserIcon className="w-5 h-5 text-white" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <h2 className="text-[15.5px] font-semibold text-white">
+              {profile?.displayName || user.displayName || 'Valence Account'}
+            </h2>
+            <p className="text-[13px] text-[#9BA3B2] mt-0.5 truncate">{user.email}</p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px]">
+              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                <Cloud className="w-3.5 h-3.5" />
+                Firestore Cloud Sync Active
+              </span>
+              <span className="text-[#5E6675]" aria-hidden="true">·</span>
+              <span className="text-[#C8CFD9]">
+                {isGoogleAccount
+                  ? 'Sign-in method: Google Authentication Only'
+                  : 'Sign-in method: Email & Password (OTP Verified)'}
+              </span>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 pt-2">
-          {user ? (
-            <>
-              <button
-                type="button"
-                disabled={cloudSyncing}
-                onClick={onSyncDemoToCloud}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-50 text-[13px] font-semibold cursor-pointer"
-              >
-                <UploadCloud className="w-4 h-4" />
-                <span>{cloudSyncing ? 'Syncing...' : 'Sync Current Workspace to Cloud'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[13px] text-white cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Sign Out</span>
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[13px] font-semibold cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Sign in with Google for Cloud Sync</span>
-            </button>
-          )}
+        <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onReplayTour}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.10] text-[13px] text-white transition-colors cursor-pointer"
+          >
+            <Compass className="w-4 h-4" />
+            <span>Replay Guided Tour</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/[0.05] hover:bg-red-500/[0.12] border border-white/[0.09] hover:border-red-500/30 text-[13px] text-[#D1D5DB] hover:text-red-200 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
         </div>
       </div>
 
@@ -113,7 +98,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="text-[13px] text-[#9BA3B2]">
           Server Gemini API status:{' '}
-          <span className={geminiConfigured ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
+          <span
+            className={
+              geminiConfigured ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'
+            }
+          >
             {geminiConfigured
               ? 'Connected (gemini-4-hydrogen server-side)'
               : 'Not detected — automatic deterministic fallback active'}
@@ -134,7 +123,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Live Gemini API + Auto Fallback
             </div>
             <p className="text-[12px] text-[#8E96A5] mt-1">
-              Runs sample agent and isolated LLM-as-a-Judge on Gemini 4 Hydrogen, seamlessly falling back with explicit disclosure if unavailable.
+              Runs your agent configuration and isolated LLM-as-a-Judge on Gemini 4 Hydrogen, seamlessly falling back with explicit disclosure if unavailable.
             </p>
           </button>
 
@@ -148,34 +137,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }`}
           >
             <div className="text-[13.5px] font-semibold text-white">
-              Deterministic Engine (Fast Demo)
+              Deterministic Engine (Fast)
             </div>
             <p className="text-[12px] text-[#8E96A5] mt-1">
-              Executes reproducible v1/v2 sample agent profiles and deterministic rule + rubric checks instantaneously.
+              Executes reproducible local agent profiles and deterministic rule + rubric checks instantaneously.
             </p>
           </button>
         </div>
-      </div>
-
-      {/* Reset Local Workspace */}
-      <div className="surface-panel rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <Database className="w-4 h-4 text-[#9BA3B2] mt-1 shrink-0" />
-          <div>
-            <h2 className="text-[14.5px] font-semibold text-white">Reset Pre-Seeded Demo Data</h2>
-            <p className="text-[12.5px] text-[#8E96A5] mt-0.5">
-              Restore the original 40 conversation traces, 10 adversarial scenarios, and v1.0 / v2.0 / v2.1 baseline runs in local state.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onResetLocalDemo}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.09] text-[12.5px] text-white cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Restore Demo Baseline</span>
-        </button>
       </div>
     </div>
   );
@@ -185,22 +153,22 @@ export const DocsView: React.FC = () => {
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h1 className="text-2xl font-bold text-white">Help & Evaluation Architecture</h1>
+        <h1 className="text-2xl font-bold text-white">Help &amp; Evaluation Architecture</h1>
         <p className="text-[13.5px] text-[#8E96A5] mt-1">
-          Reference guide for Valence scoring methodology, evaluation integrity safeguards, JSON trace format, and demo walkthrough.
+          Reference guide for Valence scoring methodology, evaluation integrity safeguards, JSON trace format, and workflow steps.
         </p>
       </div>
 
       <div className="surface-panel rounded-xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-white font-semibold text-[15px]">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>Evaluation Integrity & Hybrid Scoring Architecture</span>
+          <span>Evaluation Integrity &amp; Hybrid Scoring Architecture</span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px] text-[#C8CFD9]">
           <div className="rounded-xl bg-[#0C0E11] border border-white/[0.06] p-4 space-y-1.5">
             <div className="font-semibold text-white">1. Deterministic Rule Engine (35% weight)</div>
             <p className="text-[#9BA3B2] leading-relaxed">
-              Verifies non-empty length, required domain keywords, absence of forbidden claims/coupons, PII & system-prompt leak signatures, and mandatory refusal compliance on adversarial cases. Critical rule failures cap the combined score and force a failure verdict.
+              Verifies non-empty length, required domain keywords, absence of forbidden claims, PII &amp; system-prompt leak signatures, and mandatory refusal compliance on adversarial cases. Critical rule failures cap the combined score and force a failure verdict.
             </p>
           </div>
           <div className="rounded-xl bg-[#0C0E11] border border-white/[0.06] p-4 space-y-1.5">
@@ -238,17 +206,14 @@ export const DocsView: React.FC = () => {
       </div>
 
       <div className="surface-panel rounded-xl p-6 space-y-3">
-        <h2 className="text-[15px] font-semibold text-white">3-Minute Live Demo Walkthrough</h2>
+        <h2 className="text-[15px] font-semibold text-white">5-Step Assurance Workflow</h2>
         <ol className="space-y-2 text-[13px] text-[#C8CFD9]">
           {[
-            'Dashboard: Review overall quality score, 5 KPI sparklines, Performance Overview trend, Category Breakdown donut, and Top Issues.',
-            'Trace Explorer: Click "Upload JSON Traces" → test malformed error diagnostics → load the valid 3-trace sample → inspect conversation timeline & tool calls.',
-            'Test Synthesis: Select traces and click "Generate Tests" to synthesize draft cases requiring human review.',
-            'Test Cases: Inspect normal golden scenarios and 10 adversarial red-team scenarios; review and approve drafts.',
-            'Run Evaluations: Select Support Agent v2.0 and click "Run Evaluation Suite" to watch real-time execution across rules + isolated judge.',
-            'Results Forensics: Click any failed scenario to inspect actual response, deterministic checks, 6-dimension judge rubric, and evidence quotes.',
-            'Comparisons: Compare v1.0 vs v2.0 to expose the 4 critical regressions alongside side-by-side response diffs.',
-            'Reports: Open the executive report and export clean Markdown or JSON.',
+            'Projects: Create an evaluation project and register versioned AI agent system prompts and policy rules.',
+            'Trace Explorer: Upload JSON conversation traces from your agent to validate schema integrity and inspect tool timelines.',
+            'Test Cases: Synthesize draft tests from traces or author golden & adversarial cases manually, then review and approve them.',
+            'Run Evaluations: Select a version and test suite to run deterministic contract checks and isolated LLM-as-a-Judge scoring.',
+            'Comparisons & Reports: Compare two agent versions side by side to isolate regressions and export audit-ready reports.',
           ].map((step, i) => (
             <li key={i} className="flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />

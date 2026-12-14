@@ -11,6 +11,7 @@ import type {
 export interface ServerHealth {
   status: string;
   geminiConfigured: boolean;
+  smtpConfigured?: boolean;
   defaultModel: string;
   timestamp: string;
 }
@@ -18,6 +19,42 @@ export interface ServerHealth {
 export async function fetchServerHealth(): Promise<ServerHealth> {
   const res = await fetch('/api/health');
   if (!res.ok) throw new Error('Health check failed');
+  return res.json();
+}
+
+export type AuthOtpPurpose = 'registration' | 'password_reset';
+
+export interface SendOtpResponse {
+  sent: boolean;
+  delivery: 'smtp' | 'local_preview';
+  expiresInSeconds: number;
+  cooldownSeconds?: number;
+  previewCode?: string;
+  error?: string;
+}
+
+export async function sendAuthOtpApi(
+  email: string,
+  purpose: AuthOtpPurpose
+): Promise<SendOtpResponse> {
+  const res = await fetch('/api/auth/send-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, purpose }),
+  });
+  return res.json();
+}
+
+export async function verifyAuthOtpApi(
+  email: string,
+  purpose: AuthOtpPurpose,
+  code: string
+): Promise<{ verified: boolean; error?: string }> {
+  const res = await fetch('/api/auth/verify-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, purpose, code }),
+  });
   return res.json();
 }
 

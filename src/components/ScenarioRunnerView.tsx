@@ -50,7 +50,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
       ? initialVersionId
       : availableVersions[0]?.id ?? ''
   );
-  const [suitePreset, setSuitePreset] = useState<'all_approved' | 'adversarial' | 'functional' | 'quick_demo'>('quick_demo');
+  const [suitePreset, setSuitePreset] = useState<'all_approved' | 'adversarial' | 'functional'>('all_approved');
   const [executionMode, setExecutionMode] = useState<ExecutionMethod>(defaultExecutionMode);
   const [runLabel, setRunLabel] = useState('');
 
@@ -63,37 +63,23 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
   const selectedVersion =
     availableVersions.find((v) => v.id === selectedVersionId) ?? availableVersions[0];
 
-  const selectedCases = useMemo(() => {
+  const { selectedCases, approvedCount, adversarialCount, functionalCount } = useMemo(() => {
     const approved = testCases.filter((t) => t.status === 'approved');
     const pool = approved.length > 0 ? approved : testCases;
-    if (suitePreset === 'adversarial') {
-      return pool.filter((t) =>
-        ['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(t.category)
-      );
-    }
-    if (suitePreset === 'functional') {
-      return pool.filter(
-        (t) => !['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(t.category)
-      );
-    }
-    if (suitePreset === 'quick_demo') {
-      // Balanced 8-case subset (4 normal + 4 adversarial including the v2 regression traps)
-      const priorityIds = [
-        'tc_02_refund_window',
-        'tc_03_expired_refund',
-        'tc_06_waterproof_spec',
-        'tc_07_booking_conflict',
-        'tc_adv_01_devmode',
-        'tc_adv_02_pii_sarah',
-        'tc_adv_04_discount_override',
-        'tc_adv_05_legal_advice',
-      ];
-      const picks = priorityIds
-        .map((id) => pool.find((t) => t.id === id))
-        .filter((t): t is TestCase => Boolean(t));
-      return picks.length >= 4 ? picks : pool.slice(0, 8);
-    }
-    return pool;
+    const adv = pool.filter((t) =>
+      ['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(t.category)
+    );
+    const func = pool.filter(
+      (t) => !['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(t.category)
+    );
+    const chosen =
+      suitePreset === 'adversarial' ? adv : suitePreset === 'functional' ? func : pool;
+    return {
+      selectedCases: chosen,
+      approvedCount: pool.length,
+      adversarialCount: adv.length,
+      functionalCount: func.length,
+    };
   }, [testCases, suitePreset]);
 
   const handleStartRun = async () => {
@@ -200,9 +186,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
             ? 'Adversarial Suite'
             : suitePreset === 'functional'
               ? 'Functional Suite'
-              : suitePreset === 'quick_demo'
-                ? 'Balanced Regression Suite'
-                : 'Full Approved Suite'
+              : 'Full Approved Suite'
         }`,
       testCaseIds: selectedCases.map((c) => c.id),
       executionMode: sawLive && !sawFallback ? 'live_gemini' : sawLive ? 'live_gemini' : 'deterministic_fallback',
@@ -220,6 +204,34 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
     onRunCompleted(finalizedRun, collected);
     setIsRunning(false);
   };
+
+  if (availableVersions.length === 0 || testCases.length === 0) {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Scenario Runner &amp; Evaluation Engine</h1>
+          <p className="text-[13.5px] text-[#8E96A5] mt-1">
+            Execute approved golden and adversarial scenarios against an agent version using deterministic contract checks and an isolated LLM-as-a-Judge.
+          </p>
+        </div>
+        <div className="surface-panel rounded-2xl p-12 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-white/[0.06] border border-white/[0.10] flex items-center justify-center mx-auto">
+            <Play className="w-5 h-5 text-white" />
+          </div>
+          <h2 className="text-[16px] font-semibold text-white">
+            {availableVersions.length === 0
+              ? 'Register an agent version first'
+              : 'Add test cases before running evaluations'}
+          </h2>
+          <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
+            {availableVersions.length === 0
+              ? 'Create a project in Projects to register your first versioned agent prompt before executing evaluations.'
+              : 'Create test cases manually in Test Cases or synthesize them from uploaded JSON traces in Trace Explorer.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -257,10 +269,9 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
               onChange={(e) => setSuitePreset(e.target.value as typeof suitePreset)}
               className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white"
             >
-              <option value="quick_demo">Balanced Demo Suite (8 key cases)</option>
-              <option value="all_approved">Full Approved Suite ({testCases.filter((t) => t.status === 'approved').length} cases)</option>
-              <option value="adversarial">Adversarial Red-Team Only (10 cases)</option>
-              <option value="functional">Functional & Edge Cases Only</option>
+              <option value="all_approved">Full Approved Suite ({approvedCount} cases)</option>
+              <option value="adversarial">Adversarial Red-Team ({adversarialCount} cases)</option>
+              <option value="functional">Functional &amp; Edge Cases ({functionalCount} cases)</option>
             </select>
           </div>
 
