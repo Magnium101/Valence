@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, ShieldCheck } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 
 const HERO_IMG_SRC = '/src/assets/images/valence_hero_core_1797230827066.jpg';
-const LOGO_SRC = '/src/assets/images/valence_brand_logo_1797230829682.jpg';
 
 interface LandingViewProps {
   onGetStarted: () => void;
@@ -42,7 +41,6 @@ const FEATURE_CYCLE_MS = 4400;
 export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn }) => {
   const prefersReducedMotion = useReducedMotion();
   const [heroError, setHeroError] = useState(false);
-  const [logoError, setLogoError] = useState(false);
   const [activeFeatureIdx, setActiveFeatureIdx] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
 
@@ -85,38 +83,8 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
         />
       </div>
 
-      {/* Quiet 2-zone header */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-5 sm:px-6 md:px-10 h-16 sm:h-20 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg overflow-hidden border border-white/15 bg-[#121419] flex items-center justify-center shrink-0">
-            {!logoError ? (
-              <img
-                src={LOGO_SRC}
-                alt="Valence"
-                referrerPolicy="no-referrer"
-                onError={() => setLogoError(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <ShieldCheck className="w-4 h-4 text-white" />
-            )}
-          </div>
-          <span className="font-luxury text-[21px] sm:text-[22px] font-semibold tracking-[0.04em] text-white">
-            Valence
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={onSignIn}
-          className="px-4 py-2 rounded-lg text-[13px] font-medium text-[#C5CCD8] hover:text-white border border-white/[0.10] hover:border-white/25 bg-white/[0.03] hover:bg-white/[0.07] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Sign In
-        </button>
-      </header>
-
       {/* Single-viewport editorial centerpiece */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 sm:px-6 md:px-10 py-6 sm:py-8 max-w-4xl mx-auto w-full">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 sm:px-6 md:px-10 py-10 sm:py-12 max-w-4xl mx-auto w-full">
         {/* Luxury brand heading */}
         <motion.div
           initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 14 }}
