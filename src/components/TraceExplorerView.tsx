@@ -14,12 +14,14 @@ import {
 import { validateTracesApi } from '../lib/api';
 import {
   DOMAIN_LABELS,
+  type Project,
   type Trace,
   type TraceDomain,
 } from '../types/assurance';
 
 interface TraceExplorerViewProps {
   traces: Trace[];
+  activeProject: Project | undefined;
   activeProjectId: string;
   ownerId: string;
   generatingTests: boolean;
@@ -30,6 +32,7 @@ interface TraceExplorerViewProps {
 
 export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
   traces,
+  activeProject,
   activeProjectId,
   ownerId,
   generatingTests,
@@ -183,12 +186,21 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Ingest JSON conversation traces, validate schema integrity, inspect tool timelines, and synthesize test cases.
           </p>
+          {activeProject && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+            </div>
+          )}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setShowUploadPanel((v) => !v)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] border border-white/[0.12] text-[13px] font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] border border-white/[0.12] text-[13px] font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Upload JSON Traces</span>
@@ -197,7 +209,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
             type="button"
             disabled={generatingTests || (checkedIds.size === 0 && !activeTrace)}
             onClick={handleGenerateSelected}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>
@@ -315,7 +327,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
 
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06] overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06] overflow-x-auto max-w-full">
           {(['all', 'customer_support', 'sales', 'booking', 'adversarial'] as const).map((dom) => {
             const count =
               dom === 'all' ? traces.length : traces.filter((t) => t.domain === dom).length;
@@ -357,9 +369,13 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
             <FileJson className="w-5 h-5 text-white" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="text-[16px] font-semibold text-white">No conversation traces uploaded</h2>
+            <h2 className="text-[16px] font-semibold text-white">
+              {activeProject
+                ? `No conversation traces in "${activeProject.name}"`
+                : 'No conversation traces uploaded'}
+            </h2>
             <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
-              Upload a JSON file containing your AI agent&apos;s historical conversation turns to inspect tool calls and synthesize evaluation test cases.
+              Upload a JSON file containing your AI agent&apos;s historical conversation turns to inspect tool calls and synthesize evaluation test cases for this project.
             </p>
           </div>
           <button
@@ -438,25 +454,25 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
           </div>
 
           {/* Right Timeline Inspector */}
-          <div className="lg:col-span-7 surface-panel rounded-xl p-6">
+          <div className="lg:col-span-7 surface-panel rounded-xl p-4 sm:p-6">
             {activeTrace ? (
               <div className="space-y-5">
                 <div className="border-b border-white/[0.06] pb-4 flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="text-[12px] text-[#8E96A5] flex items-center gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[12px] text-[#8E96A5] flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className={activeTrace.domain === 'adversarial' ? 'text-red-400 font-medium' : ''}>
                         {DOMAIN_LABELS[activeTrace.domain]}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono">{activeTrace.id}</span>
+                      <span className="font-mono break-all">{activeTrace.id}</span>
                       {activeTrace.tags.length > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>{activeTrace.tags.join(' / ')}</span>
+                          <span className="break-words">{activeTrace.tags.join(' / ')}</span>
                         </>
                       )}
                     </div>
-                    <h2 className="text-[17px] font-semibold text-white mt-1">
+                    <h2 className="text-[17px] font-semibold text-white mt-1 break-words">
                       {activeTrace.title}
                     </h2>
                   </div>

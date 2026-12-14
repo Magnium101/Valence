@@ -24,7 +24,7 @@ interface CommandSearchModalProps {
   evalRuns: EvalRun[];
   onJumpToSection: (section: NavSection) => void;
   onJumpToProject: (projectId: string) => void;
-  onJumpToRun: (runId: string) => void;
+  onJumpToRun: (runId: string, projectId: string) => void;
 }
 
 export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
@@ -50,6 +50,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const projectNameMap = new Map(projects.map((p) => [p.id, p.name]));
     const list: {
       id: string;
       group: string;
@@ -77,30 +78,43 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
     }
 
     for (const r of evalRuns) {
-      if (!q || r.runLabel.toLowerCase().includes(q) || r.agentVersionTag.toLowerCase().includes(q)) {
+      const pName = projectNameMap.get(r.projectId) ?? 'Project';
+      if (
+        !q ||
+        r.runLabel.toLowerCase().includes(q) ||
+        r.agentVersionTag.toLowerCase().includes(q) ||
+        pName.toLowerCase().includes(q)
+      ) {
         list.push({
           id: `r_${r.id}`,
-          group: 'Evaluation Runs',
+          group: `${pName} · Run`,
           title: `${r.agentVersionTag} — ${r.runLabel}`,
           subtitle: `Score ${r.overallScore.toFixed(1)}% · ${r.passedCount} passed / ${r.failedCount} failed`,
           icon: 'run',
           action: () => {
-            onJumpToRun(r.id);
+            onJumpToRun(r.id, r.projectId);
             onClose();
           },
         });
       }
     }
 
-    for (const tc of testCases.slice(0, 18)) {
-      if (!q || tc.name.toLowerCase().includes(q) || tc.inputPrompt.toLowerCase().includes(q)) {
+    for (const tc of testCases.slice(0, 24)) {
+      const pName = projectNameMap.get(tc.projectId) ?? 'Project';
+      if (
+        !q ||
+        tc.name.toLowerCase().includes(q) ||
+        tc.inputPrompt.toLowerCase().includes(q) ||
+        pName.toLowerCase().includes(q)
+      ) {
         list.push({
           id: `tc_${tc.id}`,
-          group: 'Test Cases',
+          group: `${pName} · Test`,
           title: tc.name,
           subtitle: tc.inputPrompt,
           icon: 'test',
           action: () => {
+            onJumpToProject(tc.projectId);
             onJumpToSection('test_cases');
             onClose();
           },
@@ -108,15 +122,17 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
       }
     }
 
-    for (const tr of traces.slice(0, 12)) {
-      if (!q || tr.title.toLowerCase().includes(q)) {
+    for (const tr of traces.slice(0, 18)) {
+      const pName = projectNameMap.get(tr.projectId) ?? 'Project';
+      if (!q || tr.title.toLowerCase().includes(q) || pName.toLowerCase().includes(q)) {
         list.push({
           id: `tr_${tr.id}`,
-          group: 'Traces',
+          group: `${pName} · Trace`,
           title: tr.title,
           subtitle: tr.messages[0]?.content ?? '',
           icon: 'trace',
           action: () => {
+            onJumpToProject(tr.projectId);
             onJumpToSection('traces');
             onClose();
           },

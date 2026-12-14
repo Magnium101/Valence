@@ -6,14 +6,18 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import { AnimatedNumber } from './AnimatedNumber';
 import {
   CATEGORY_LABELS,
+  DOMAIN_LABELS,
   type EvalResult,
   type EvalRun,
   type FinalVerdict,
+  type Project,
 } from '../types/assurance';
 
 interface ResultsViewProps {
+  activeProject: Project | undefined;
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
   selectedRunId: string | null;
@@ -22,6 +26,7 @@ interface ResultsViewProps {
 }
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
+  activeProject,
   evalRuns,
   evalResults,
   selectedRunId,
@@ -64,9 +69,22 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Inspect per-test execution traces, deterministic rule outcomes, and isolated judge evidence.
           </p>
+          {activeProject && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+            </div>
+          )}
         </div>
         <div className="surface-panel rounded-2xl p-12 text-center space-y-2.5">
-          <h2 className="text-[16px] font-semibold text-white">No evaluation runs recorded yet</h2>
+          <h2 className="text-[16px] font-semibold text-white">
+            {activeProject
+              ? `No evaluation runs recorded for "${activeProject.name}" yet`
+              : 'No evaluation runs recorded yet'}
+          </h2>
           <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
             Execute a test suite in Run Evaluations to inspect per-scenario deterministic checks, isolated judge scores, and full response forensics.
           </p>
@@ -83,12 +101,21 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Inspect per-test execution traces, deterministic rule outcomes, and isolated judge evidence.
           </p>
+          {activeProject && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+            </div>
+          )}
         </div>
 
         <select
           value={activeRun?.id ?? ''}
           onChange={(e) => onSelectRunId(e.target.value)}
-          className="rounded-lg bg-[#14171B] border border-white/10 px-3.5 py-2 text-[13px] text-white min-w-[260px]"
+          className="w-full sm:w-auto rounded-lg bg-[#14171B] border border-white/10 px-3.5 py-2 text-[13px] text-white sm:min-w-[260px]"
         >
           {sortedRuns.map((run) => (
             <option key={run.id} value={run.id}>
@@ -104,35 +131,49 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <div>
             <div className="text-[11.5px] text-[#7E8696]">Overall Score</div>
             <div className="text-[20px] font-bold font-mono tabular-nums text-white mt-0.5">
-              {activeRun.overallScore.toFixed(1)}%
+              <AnimatedNumber
+                value={activeRun.overallScore}
+                decimals={1}
+                suffix="%"
+                resetKey={activeRun.id}
+              />
             </div>
           </div>
           <div>
             <div className="text-[11.5px] text-[#7E8696]">Pass Rate</div>
             <div className="text-[20px] font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
-              {activeRun.passRate.toFixed(1)}%
+              <AnimatedNumber
+                value={activeRun.passRate}
+                decimals={1}
+                suffix="%"
+                resetKey={activeRun.id}
+              />
             </div>
           </div>
           <div>
             <div className="text-[11.5px] text-[#7E8696]">Passed / Failed</div>
             <div className="text-[16px] font-mono tabular-nums mt-1">
-              <span className="text-emerald-400 font-semibold">{activeRun.passedCount}</span>
+              <span className="text-emerald-400 font-semibold">
+                <AnimatedNumber value={activeRun.passedCount} resetKey={activeRun.id} />
+              </span>
               <span className="text-[#6E7685] mx-1.5">/</span>
-              <span className="text-red-400 font-semibold">{activeRun.failedCount}</span>
+              <span className="text-red-400 font-semibold">
+                <AnimatedNumber value={activeRun.failedCount} resetKey={activeRun.id} />
+              </span>
             </div>
           </div>
           <div>
             <div className="text-[11.5px] text-[#7E8696]">Avg Latency</div>
             <div className="text-[16px] font-mono tabular-nums text-[#E5E8EE] mt-1">
-              {activeRun.avgLatencyMs} ms
+              <AnimatedNumber value={activeRun.avgLatencyMs} suffix=" ms" resetKey={activeRun.id} />
             </div>
           </div>
-          <div>
+          <div className="col-span-2 sm:col-span-1">
             <div className="text-[11.5px] text-[#7E8696]">Execution Mode</div>
             <div className="text-[13px] font-medium text-[#D1D5DB] mt-1.5">
               {activeRun.executionMode === 'live_gemini'
-                ? 'Live Gemini + Rules'
-                : 'Deterministic Fallback'}
+                ? 'Live AI Judge + Rules'
+                : 'Deterministic Engine'}
             </div>
           </div>
         </div>
@@ -140,13 +181,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06]">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06] overflow-x-auto max-w-full">
           {(['all', 'passed', 'failed', 'inconclusive', 'execution_error'] as const).map((v) => (
             <button
               key={v}
               type="button"
               onClick={() => setVerdictFilter(v)}
-              className={`px-3 py-1.5 rounded-md text-[12px] font-medium capitalize transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-md text-[12px] font-medium capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 verdictFilter === v ? 'bg-white/[0.1] text-white' : 'text-[#8E96A5] hover:text-white'
               }`}
             >

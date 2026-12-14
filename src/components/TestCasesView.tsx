@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_LABELS,
+  DOMAIN_LABELS,
   type ExpectedOutcome,
+  type Project,
   type TestCase,
   type TestCategory,
   type TestSeverity,
@@ -19,6 +21,7 @@ import {
 
 interface TestCasesViewProps {
   testCases: TestCase[];
+  activeProject: Project | undefined;
   activeProjectId: string;
   ownerId: string;
   onSaveTestCase: (tc: TestCase, isNew: boolean) => void;
@@ -39,6 +42,7 @@ const ALL_CATEGORIES: TestCategory[] = [
 
 export const TestCasesView: React.FC<TestCasesViewProps> = ({
   testCases,
+  activeProject,
   activeProjectId,
   ownerId,
   onSaveTestCase,
@@ -110,12 +114,21 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Review synthesized scenarios, define deterministic rules and golden answers, and approve cases before execution.
           </p>
+          {activeProject && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+            </div>
+          )}
         </div>
         <button
           type="button"
           disabled={!activeProjectId}
           onClick={openNewCase}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>New Test Case</span>
@@ -147,14 +160,14 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
 
       {/* Summary & Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06]">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06] overflow-x-auto max-w-full">
             {(['all', 'approved', 'draft', 'archived'] as const).map((st) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1.5 rounded-md text-[12px] font-medium capitalize transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-[12px] font-medium capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   statusFilter === st ? 'bg-white/[0.1] text-white' : 'text-[#8E96A5] hover:text-white'
                 }`}
               >
@@ -166,7 +179,7 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as 'all' | TestCategory)}
-            className="rounded-lg bg-[#14171B] border border-white/[0.07] px-3 py-2 text-[12.5px] text-[#D1D5DB] focus:outline-none focus:border-white/25"
+            className="w-full sm:w-auto rounded-lg bg-[#14171B] border border-white/[0.07] px-3 py-2 text-[12.5px] text-[#D1D5DB] focus:outline-none focus:border-white/25"
           >
             <option value="all">All Categories ({testCases.length})</option>
             {ALL_CATEGORIES.map((cat) => (
@@ -211,7 +224,9 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-[#8E96A5]">
-                    No test cases match these filters.
+                    {testCases.length === 0 && activeProject
+                      ? `No test cases in "${activeProject.name}" yet. Create one or synthesize from traces.`
+                      : 'No test cases match these filters.'}
                   </td>
                 </tr>
               ) : (

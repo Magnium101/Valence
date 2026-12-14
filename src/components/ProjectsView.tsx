@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -7,22 +7,33 @@ import {
   Play,
   Plus,
   Shield,
+  Trash2,
   XCircle,
 } from 'lucide-react';
+import { DeleteProjectModal } from './DeleteProjectModal';
 import {
   DOMAIN_LABELS,
   type AgentVersion,
   type BehaviorProfile,
   type DomainType,
+  type EvalResult,
   type EvalRun,
   type Project,
+  type SavedReport,
+  type TestCase,
+  type Trace,
 } from '../types/assurance';
 
 interface ProjectsViewProps {
   projects: Project[];
   activeProjectId: string;
+  userEmail: string;
   agentVersions: AgentVersion[];
+  traces: Trace[];
+  testCases: TestCase[];
   evalRuns: EvalRun[];
+  evalResults: EvalResult[];
+  savedReports: SavedReport[];
   onSelectProject: (projectId: string) => void;
   onCreateProject: (data: { name: string; description: string; domain: DomainType }) => void;
   onCreateAgentVersion: (data: {
@@ -35,20 +46,29 @@ interface ProjectsViewProps {
     behaviorProfile: BehaviorProfile;
     notes: string;
   }) => void;
+  onDeleteProjectCascade: (projectId: string) => Promise<void>;
   onRunWithVersion: (versionId: string) => void;
+  openNewProjectNonce?: number;
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
   projects,
   activeProjectId,
+  userEmail,
   agentVersions,
+  traces,
+  testCases,
   evalRuns,
+  evalResults,
+  savedReports,
   onSelectProject,
   onCreateProject,
   onCreateAgentVersion,
+  onDeleteProjectCascade,
   onRunWithVersion,
+  openNewProjectNonce = 0,
 }) => {
-  const [showNewProject, setShowNewProject] = useState(false);
+  const [showNewProject, setShowNewProject] = useState(openNewProjectNonce > 0);
   const [projName, setProjName] = useState('');
   const [projDesc, setProjDesc] = useState('');
   const [projDomain, setProjDomain] = useState<DomainType>('customer_support');
@@ -60,10 +80,24 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [verPrompt, setVerPrompt] = useState('');
   const [verRulesText, setVerRulesText] = useState('');
   const [verNotes, setVerNotes] = useState('');
+  const [projectPendingDelete, setProjectPendingDelete] = useState<Project | null>(null);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const projectVersions = agentVersions.filter((v) => v.projectId === activeProject?.id);
   const [selectedVersionId, setSelectedVersionId] = useState<string>(projectVersions[0]?.id ?? '');
+
+  useEffect(() => {
+    if (openNewProjectNonce > 0) {
+      setShowNewProject(true);
+    }
+  }, [openNewProjectNonce]);
+
+  useEffect(() => {
+    setSelectedVersionId((prev) =>
+      projectVersions.some((v) => v.id === prev) ? prev : projectVersions[0]?.id ?? ''
+    );
+    setShowNewVersion(false);
+  }, [activeProject?.id, projectVersions]);
 
   const selectedVersion =
     projectVersions.find((v) => v.id === selectedVersionId) ?? projectVersions[0];
@@ -227,7 +261,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       isSelected ? 'bg-white/[0.07]' : 'hover:bg-white/[0.03]'
                     }`}
                   >
-                    <div className="text-[14px] font-semibold text-white">{p.name}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[14px] font-semibold text-white truncate">{p.name}</div>
+                      {isSelected && (
+                        <span className="text-[11px] font-medium text-emerald-400 shrink-0">
+                          Active
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[12px] text-[#8E96A5] line-clamp-2 mt-1">{p.description}</p>
                     <div className="text-[11.5px] text-[#6E7685] mt-2 flex items-center gap-2">
                       <span>{DOMAIN_LABELS[p.domain]}</span>
@@ -489,9 +530,58 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               Select or register an agent version to inspect its prompt configuration.
             </div>
           )}
+
+          {/* Active Project Security / Danger Zone */}
+          {activeProject && (
+            <div className="surface-panel rounded-xl p-5 border-red-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-white">
+                  Delete &ldquo;{activeProject.name}&rdquo;
+                </div>
+                <p className="text-[12px] text-[#8E96A5] mt-1 leading-relaxed">
+                  Permanently remove this project and all of its agent versions, traces, test cases, evaluation runs, and reports. Protected by email OTP verification.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProjectPendingDelete(activeProject)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-red-500/[0.10] hover:bg-red-500/[0.20] border border-red-500/30 text-[12.5px] font-semibold text-red-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Project</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
       ) : null}
+
+      <DeleteProjectModal
+        project={projectPendingDelete}
+        userEmail={userEmail}
+        impact={{
+          versions: projectPendingDelete
+            ? agentVersions.filter((v) => v.projectId === projectPendingDelete.id).length
+            : 0,
+          traces: projectPendingDelete
+            ? traces.filter((t) => t.projectId === projectPendingDelete.id).length
+            : 0,
+          testCases: projectPendingDelete
+            ? testCases.filter((tc) => tc.projectId === projectPendingDelete.id).length
+            : 0,
+          runs: projectPendingDelete
+            ? evalRuns.filter((r) => r.projectId === projectPendingDelete.id).length
+            : 0,
+          results: projectPendingDelete
+            ? evalResults.filter((r) => r.projectId === projectPendingDelete.id).length
+            : 0,
+          reports: projectPendingDelete
+            ? savedReports.filter((rep) => rep.projectId === projectPendingDelete.id).length
+            : 0,
+        }}
+        onClose={() => setProjectPendingDelete(null)}
+        onConfirmCascadeDelete={onDeleteProjectCascade}
+      />
     </div>
   );
 };

@@ -1,11 +1,12 @@
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 
-export type OtpPurpose = 'registration' | 'password_reset';
+export type OtpPurpose = 'registration' | 'password_reset' | 'project_delete';
 
 interface OtpChallengeRecord {
   email: string;
   purpose: OtpPurpose;
+  scopeId: string;
   codeHash: string;
   expiresAt: number;
   createdAt: number;
@@ -35,8 +36,12 @@ export function normalizeEmail(raw: unknown): string | null {
   return trimmed;
 }
 
-export function isValidPurpose(raw: unknown): raw is OtpPurpose {
+export function isValidPublicAuthPurpose(raw: unknown): raw is 'registration' | 'password_reset' {
   return raw === 'registration' || raw === 'password_reset';
+}
+
+export function isValidPurpose(raw: unknown): raw is OtpPurpose {
+  return raw === 'registration' || raw === 'password_reset' || raw === 'project_delete';
 }
 
 export function hasSmtpConfig(): boolean {
@@ -47,14 +52,23 @@ export function hasSmtpConfig(): boolean {
   );
 }
 
-function challengeKey(email: string, purpose: OtpPurpose): string {
-  return `${purpose}:${email}`;
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-function hashCode(email: string, purpose: OtpPurpose, code: string): string {
+function challengeKey(email: string, purpose: OtpPurpose, scopeId = ''): string {
+  return `${purpose}:${email}:${scopeId}`;
+}
+
+function hashCode(email: string, purpose: OtpPurpose, scopeId: string, code: string): string {
   return crypto
     .createHmac('sha256', OTP_HMAC_SECRET)
-    .update(`${purpose}:${email}:${code}`)
+    .update(`${purpose}:${email}:${scopeId}:${code}`)
     .digest('hex');
 }
 
@@ -77,16 +91,16 @@ function pruneExpiredChallenges(): void {
 
 export interface SendOtpResult {
   sent: boolean;
-  delivery: 'smtp' | 'local_preview';
   expiresInSeconds: number;
   cooldownSeconds?: number;
-  previewCode?: string;
+  retryAfterSeconds?: number;
   error?: string;
 }
 
 export async function issueEmailOtp(
   rawEmail: unknown,
-  rawPurpose: unknown
+  rawPurpose: unknown,
+  options?: { scopeId?: string; projectName?: string }
 ): Promise<SendOtpResult> {
   pruneExpiredChallenges();
 
@@ -94,7 +108,6 @@ export async function issueEmailOtp(
   if (!email) {
     return {
       sent: false,
-      delivery: 'local_preview',
       expiresInSeconds: 0,
       error: 'Please enter a valid email address.',
     };
@@ -103,23 +116,37 @@ export async function issueEmailOtp(
   if (!isValidPurpose(rawPurpose)) {
     return {
       sent: false,
-      delivery: 'local_preview',
       expiresInSeconds: 0,
-      error: 'Invalid verification purpose.',
+      error: 'Invalid verification request.',
     };
   }
 
-  const key = challengeKey(email, rawPurpose);
+  const scopeId = typeof options?.scopeId === 'string' ? options.scopeId.trim().slice(0, 200) : '';
+  const safeProjectName =
+    typeof options?.projectName === 'string' && options.projectName.trim()
+      ? options.projectName.trim().slice(0, 120)
+      : 'this project';
+
+  if (!hasSmtpConfig()) {
+    console.error('OTP email delivery attempted without active mail transport configuration.');
+    return {
+      sent: false,
+      expiresInSeconds: 0,
+      error: 'Email verification is temporarily unavailable. Please try again shortly.',
+    };
+  }
+
+  const key = challengeKey(email, rawPurpose, scopeId);
   const existing = otpStore.get(key);
   const now = Date.now();
   if (existing && now - existing.createdAt < RESEND_COOLDOWN_MS) {
     const remaining = Math.ceil((RESEND_COOLDOWN_MS - (now - existing.createdAt)) / 1000);
     return {
       sent: false,
-      delivery: hasSmtpConfig() ? 'smtp' : 'local_preview',
       expiresInSeconds: 0,
       cooldownSeconds: remaining,
-      error: `Please wait ${remaining}s before requesting another code.`,
+      retryAfterSeconds: remaining,
+      error: `Please wait ${remaining}s before requesting another verification code.`,
     };
   }
 
@@ -127,7 +154,8 @@ export async function issueEmailOtp(
   const record: OtpChallengeRecord = {
     email,
     purpose: rawPurpose,
-    codeHash: hashCode(email, rawPurpose, code),
+    scopeId,
+    codeHash: hashCode(email, rawPurpose, scopeId, code),
     expiresAt: now + OTP_TTL_MS,
     createdAt: now,
     attempts: 0,
@@ -137,77 +165,76 @@ export async function issueEmailOtp(
   const subject =
     rawPurpose === 'registration'
       ? 'Valence — Verify your email address'
-      : 'Valence — Password reset verification code';
+      : rawPurpose === 'password_reset'
+        ? 'Valence — Password reset verification code'
+        : `Valence — Confirm deletion of "${safeProjectName}"`;
 
   const heading =
     rawPurpose === 'registration'
       ? 'Confirm your Valence registration'
-      : 'Verify your password reset request';
+      : rawPurpose === 'password_reset'
+        ? 'Verify your password reset request'
+        : `Authorize permanent deletion of "${escapeHtml(safeProjectName)}"`;
 
-  const bodyCopy =
+  const bodyCopyPlain =
     rawPurpose === 'registration'
       ? 'Enter this one-time 6-digit verification code to complete your Valence account creation. Future logins will only require your email and password.'
-      : 'Enter this one-time 6-digit code to authorize a password reset link for your Valence account.';
+      : rawPurpose === 'password_reset'
+        ? 'Enter this one-time 6-digit code to authorize a password reset link for your Valence account.'
+        : `Enter this one-time 6-digit security code to permanently delete the project "${safeProjectName}" along with all of its agent versions, traces, test cases, evaluation runs, and reports. If you did not request this, you can safely ignore this email.`;
 
-  if (hasSmtpConfig()) {
-    try {
-      const port = Number(process.env.SMTP_PORT || 587);
-      const transporter = nodemailer.createTransport({
-        host: process.env.SMTP_HOST!.trim(),
-        port: Number.isFinite(port) ? port : 587,
-        secure: port === 465,
-        auth: {
-          user: process.env.SMTP_USER!.trim(),
-          pass: process.env.SMTP_PASS!.trim(),
-        },
-      });
+  const bodyCopyHtml =
+    rawPurpose === 'registration'
+      ? 'Enter this one-time 6-digit verification code to complete your Valence account creation. Future logins will only require your email and password.'
+      : rawPurpose === 'password_reset'
+        ? 'Enter this one-time 6-digit code to authorize a password reset link for your Valence account.'
+        : `Enter this one-time 6-digit security code to permanently delete the project <strong style="color:#FFFFFF;">${escapeHtml(safeProjectName)}</strong> along with all of its agent versions, traces, test cases, evaluation runs, and reports. If you did not request this, you can safely ignore this email.`;
 
-      const fromAddress =
-        process.env.SMTP_FROM?.trim() || `Valence Security <${process.env.SMTP_USER!.trim()}>`;
+  try {
+    const port = Number(process.env.SMTP_PORT || 587);
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST!.trim(),
+      port: Number.isFinite(port) ? port : 587,
+      secure: port === 465,
+      auth: {
+        user: process.env.SMTP_USER!.trim(),
+        pass: process.env.SMTP_PASS!.trim(),
+      },
+    });
 
-      await transporter.sendMail({
-        from: fromAddress,
-        to: email,
-        subject,
-        text: `${heading}\n\nYour 6-digit verification code is: ${code}\n\n${bodyCopy}\n\nThis code expires in 10 minutes.`,
-        html: `
-          <div style="background:#0B0C0E;color:#F5F7FA;padding:32px;font-family:Georgia,serif;">
-            <div style="max-width:460px;margin:0 auto;background:#15181C;border:1px solid #2A2E37;border-radius:12px;padding:32px;">
-              <div style="font-size:28px;letter-spacing:0.04em;color:#F8FAFC;margin-bottom:8px;">Valence</div>
-              <div style="font-family:system-ui,sans-serif;font-size:14px;color:#A3AAB8;margin-bottom:24px;">${heading}</div>
-              <div style="font-family:monospace;font-size:32px;letter-spacing:0.28em;color:#FFFFFF;background:#0B0C0E;border:1px solid #2E3440;border-radius:8px;padding:16px;text-align:center;margin-bottom:24px;">${code}</div>
-              <p style="font-family:system-ui,sans-serif;font-size:13px;line-height:1.6;color:#A3AAB8;margin:0;">${bodyCopy} This code expires in 10 minutes.</p>
-            </div>
+    const fromAddress =
+      process.env.SMTP_FROM?.trim() || `Valence Security <${process.env.SMTP_USER!.trim()}>`;
+
+    await transporter.sendMail({
+      from: fromAddress,
+      to: email,
+      subject,
+      text: `${subject}\n\nYour 6-digit verification code is: ${code}\n\n${bodyCopyPlain}\n\nThis code expires in 10 minutes.`,
+      html: `
+        <div style="background:#0B0C0E;color:#F5F7FA;padding:32px;font-family:Georgia,serif;">
+          <div style="max-width:460px;margin:0 auto;background:#15181C;border:1px solid #2A2E37;border-radius:12px;padding:32px;">
+            <div style="font-size:28px;letter-spacing:0.04em;color:#F8FAFC;margin-bottom:8px;">Valence</div>
+            <div style="font-family:system-ui,sans-serif;font-size:14px;color:#A3AAB8;margin-bottom:24px;">${heading}</div>
+            <div style="font-family:monospace;font-size:32px;letter-spacing:0.28em;color:#FFFFFF;background:#0B0C0E;border:1px solid #2E3440;border-radius:8px;padding:16px;text-align:center;margin-bottom:24px;">${code}</div>
+            <p style="font-family:system-ui,sans-serif;font-size:13px;line-height:1.6;color:#A3AAB8;margin:0;">${bodyCopyHtml} This code expires in 10 minutes.</p>
           </div>
-        `,
-      });
+        </div>
+      `,
+    });
 
-      return {
-        sent: true,
-        delivery: 'smtp',
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-      };
-    } catch (err) {
-      otpStore.delete(key);
-      return {
-        sent: false,
-        delivery: 'smtp',
-        expiresInSeconds: 0,
-        error:
-          err instanceof Error
-            ? `SMTP delivery failed: ${err.message}`
-            : 'Failed to send verification email via SMTP.',
-      };
-    }
+    return {
+      sent: true,
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+    };
+  } catch (err) {
+    otpStore.delete(key);
+    console.error('Email OTP transport failure:', err);
+    return {
+      sent: false,
+      expiresInSeconds: 0,
+      error: 'Unable to send verification email right now. Please try again in a moment.',
+    };
   }
-
-  // Local preview mode when SMTP credentials are not configured yet
-  return {
-    sent: true,
-    delivery: 'local_preview',
-    expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-    previewCode: code,
-  };
 }
 
 export interface VerifyOtpResult {
@@ -218,7 +245,8 @@ export interface VerifyOtpResult {
 export function verifyEmailOtp(
   rawEmail: unknown,
   rawPurpose: unknown,
-  rawCode: unknown
+  rawCode: unknown,
+  options?: { scopeId?: string }
 ): VerifyOtpResult {
   pruneExpiredChallenges();
 
@@ -232,7 +260,8 @@ export function verifyEmailOtp(
     return { verified: false, error: 'Enter the complete 6-digit verification code.' };
   }
 
-  const key = challengeKey(email, rawPurpose);
+  const scopeId = typeof options?.scopeId === 'string' ? options.scopeId.trim().slice(0, 200) : '';
+  const key = challengeKey(email, rawPurpose, scopeId);
   const record = otpStore.get(key);
   if (!record) {
     return { verified: false, error: 'Verification code expired or not found. Please request a new code.' };
@@ -250,7 +279,7 @@ export function verifyEmailOtp(
 
   record.attempts += 1;
 
-  const candidateHash = hashCode(email, rawPurpose, code);
+  const candidateHash = hashCode(email, rawPurpose, scopeId, code);
   const expectedBuf = Buffer.from(record.codeHash, 'hex');
   const candidateBuf = Buffer.from(candidateHash, 'hex');
   const match =

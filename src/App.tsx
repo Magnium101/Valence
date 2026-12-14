@@ -23,10 +23,13 @@ import { ReportsView } from './components/ReportsView';
 import { DocsView, SettingsView } from './components/SettingsAndDocsView';
 import { ResultForensicsDrawer } from './components/ResultForensicsDrawer';
 import { CommandSearchModal } from './components/CommandSearchModal';
+import { ProjectSwitcher } from './components/ProjectSwitcher';
+import { RateLimitBanner } from './components/RateLimitBanner';
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
 import { auth, signOutUser } from './lib/firebase';
 import {
   createUserProfile,
+  deleteProjectCascadeFromCloud,
   deleteTestCaseFromCloud,
   getUserProfile,
   loadUserWorkspaceFromCloud,
@@ -82,6 +85,7 @@ function ValenceApp() {
   // Strictly Clean Zero-State Workspace Data (backed solely by authenticated user's Firestore records)
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [dashboardScope, setDashboardScope] = useState<'all' | string>('all');
   const [agentVersions, setAgentVersions] = useState<AgentVersion[]>([]);
   const [traces, setTraces] = useState<Trace[]>([]);
   const [testCases, setTestCases] = useState<TestCase[]>([]);
@@ -94,7 +98,41 @@ function ValenceApp() {
   const [runnerInitialVersionId, setRunnerInitialVersionId] = useState<string | undefined>(undefined);
   const [inspectedResult, setInspectedResult] = useState<EvalResult | null>(null);
   const [generatingTests, setGeneratingTests] = useState(false);
+  const [isEvalRunning, setIsEvalRunning] = useState(false);
+  const [newProjectNonce, setNewProjectNonce] = useState(0);
   const [toast, setToast] = useState<{ message: string; tone: 'neutral' | 'success' | 'error' } | null>(null);
+
+  const readSavedProjectScope = (
+    uid: string
+  ): { activeProjectId?: string; dashboardScope?: string } => {
+    try {
+      const raw = window.localStorage.getItem(`valence:scope:${uid}`);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as { activeProjectId?: unknown; dashboardScope?: unknown };
+      return {
+        activeProjectId:
+          typeof parsed.activeProjectId === 'string' ? parsed.activeProjectId : undefined,
+        dashboardScope:
+          typeof parsed.dashboardScope === 'string' ? parsed.dashboardScope : undefined,
+      };
+    } catch {
+      return {};
+    }
+  };
+
+  const persistProjectScope = (uid: string, nextActiveProjectId: string, nextDashScope: string) => {
+    try {
+      window.localStorage.setItem(
+        `valence:scope:${uid}`,
+        JSON.stringify({
+          activeProjectId: nextActiveProjectId,
+          dashboardScope: nextDashScope,
+        })
+      );
+    } catch {
+      // Ignore storage quota or private browsing restrictions
+    }
+  };
 
   const showToast = (message: string, tone: 'neutral' | 'success' | 'error' = 'neutral') => {
     setToast({ message, tone });
@@ -116,10 +154,10 @@ function ValenceApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user]);
 
-  // Fetch backend Gemini status
+  // Fetch backend AI engine availability
   useEffect(() => {
     fetchServerHealth()
-      .then((h) => setGeminiConfigured(h.geminiConfigured))
+      .then((h) => setGeminiConfigured(h.aiEngineReady))
       .catch(() => setGeminiConfigured(false));
   }, []);
 
@@ -131,6 +169,7 @@ function ValenceApp() {
         setUserProfile(null);
         setProjects([]);
         setActiveProjectId('');
+        setDashboardScope('all');
         setAgentVersions([]);
         setTraces([]);
         setTestCases([]);
@@ -138,6 +177,8 @@ function ValenceApp() {
         setEvalResults([]);
         setSavedReports([]);
         setSelectedRunId(null);
+        setInspectedResult(null);
+        setIsEvalRunning(false);
         setTourOpen(false);
         setShowGoogleNotice(false);
         setAuthReady(true);
@@ -162,14 +203,32 @@ function ValenceApp() {
 
         const cloud = await loadUserWorkspaceFromCloud(nextUser.uid);
         setProjects(cloud.projects);
-        setActiveProjectId(cloud.projects[0]?.id ?? '');
+
+        const saved = readSavedProjectScope(nextUser.uid);
+        const restoredActiveId =
+          saved.activeProjectId && cloud.projects.some((p) => p.id === saved.activeProjectId)
+            ? saved.activeProjectId
+            : cloud.projects[0]?.id ?? '';
+        const restoredDashboardScope =
+          saved.dashboardScope === 'all'
+            ? 'all'
+            : saved.dashboardScope && cloud.projects.some((p) => p.id === saved.dashboardScope)
+              ? saved.dashboardScope
+              : cloud.projects.length > 1
+                ? 'all'
+                : restoredActiveId || 'all';
+
+        setActiveProjectId(restoredActiveId);
+        setDashboardScope(restoredDashboardScope);
         setAgentVersions(cloud.agentVersions);
         setTraces(cloud.traces);
         setTestCases(cloud.testCases);
         setEvalRuns(cloud.evalRuns);
         setEvalResults(cloud.evalResults);
         setSavedReports(cloud.reports);
-        setSelectedRunId(cloud.evalRuns[0]?.id ?? null);
+
+        const firstRunForActive = cloud.evalRuns.find((r) => r.projectId === restoredActiveId);
+        setSelectedRunId(firstRunForActive?.id ?? null);
 
         // Trigger onboarding spotlight tour automatically on first visit (after Google notice if shown)
         if (!profile.tourCompleted && !pendingGoogleNoticeRef.current) {
@@ -191,6 +250,87 @@ function ValenceApp() {
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
     [projects, activeProjectId]
   );
+
+  // Strictly scoped workspace slices for all working tabs
+  const projectAgentVersions = useMemo(
+    () => agentVersions.filter((v) => v.projectId === activeProjectId),
+    [agentVersions, activeProjectId]
+  );
+  const projectTraces = useMemo(
+    () => traces.filter((t) => t.projectId === activeProjectId),
+    [traces, activeProjectId]
+  );
+  const projectTestCases = useMemo(
+    () => testCases.filter((tc) => tc.projectId === activeProjectId),
+    [testCases, activeProjectId]
+  );
+  const projectEvalRuns = useMemo(
+    () => evalRuns.filter((r) => r.projectId === activeProjectId),
+    [evalRuns, activeProjectId]
+  );
+  const projectEvalResults = useMemo(
+    () => evalResults.filter((r) => r.projectId === activeProjectId),
+    [evalResults, activeProjectId]
+  );
+  const projectSavedReports = useMemo(
+    () => savedReports.filter((rep) => rep.projectId === activeProjectId),
+    [savedReports, activeProjectId]
+  );
+
+  // --- Project Scope Switch Handlers ---
+
+  const handleSelectProject = (projectId: string, silent = false) => {
+    if (isEvalRunning) {
+      showToast('Finish the active evaluation run before switching projects.', 'neutral');
+      return;
+    }
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) return;
+    setActiveProjectId(projectId);
+    setDashboardScope(projectId);
+    setRunnerInitialVersionId(undefined);
+    setInspectedResult(null);
+    const latestForProject = evalRuns.find((r) => r.projectId === projectId);
+    setSelectedRunId(latestForProject?.id ?? null);
+    if (user) {
+      persistProjectScope(user.uid, projectId, projectId);
+    }
+    if (!silent) {
+      showToast(`Switched active project to "${target.name}".`, 'neutral');
+    }
+  };
+
+  const handleSelectAllProjects = () => {
+    if (isEvalRunning) {
+      showToast('Finish the active evaluation run before switching views.', 'neutral');
+      return;
+    }
+    setDashboardScope('all');
+    setActiveSection('dashboard');
+    if (user) {
+      persistProjectScope(user.uid, activeProjectId, 'all');
+    }
+  };
+
+  const handleDashboardScopeChange = (scope: 'all' | string) => {
+    if (scope === 'all') {
+      setDashboardScope('all');
+      if (user) {
+        persistProjectScope(user.uid, activeProjectId, 'all');
+      }
+      return;
+    }
+    handleSelectProject(scope, true);
+  };
+
+  const handleOpenNewProjectFromHeader = () => {
+    if (isEvalRunning) {
+      showToast('Finish the active evaluation run first.', 'neutral');
+      return;
+    }
+    setNewProjectNonce((n) => n + 1);
+    setActiveSection('projects');
+  };
 
   // --- Auth & Tour Handlers ---
 
@@ -273,6 +413,10 @@ function ValenceApp() {
     setProjects((prev) => [newProject, ...prev]);
     setAgentVersions((prev) => [starterVersion, ...prev]);
     setActiveProjectId(newProject.id);
+    setDashboardScope(newProject.id);
+    setSelectedRunId(null);
+    setRunnerInitialVersionId(undefined);
+    persistProjectScope(user.uid, newProject.id, newProject.id);
     showToast(`Created project "${newProject.name}" with v1.0 baseline.`, 'success');
 
     saveProjectToCloud(newProject)
@@ -327,7 +471,7 @@ function ValenceApp() {
       setActiveSection('test_cases');
       showToast(
         `Synthesized ${synthesized.length} draft test case(s) via ${
-          method === 'live_gemini' ? 'Live Gemini' : 'Deterministic Engine'
+          method === 'live_gemini' ? 'Live AI Engine' : 'Deterministic Engine'
         }. Review before approving.`,
         'success'
       );
@@ -339,6 +483,46 @@ function ValenceApp() {
     } finally {
       setGeneratingTests(false);
     }
+  };
+
+  const handleDeleteProjectCascade = async (projectId: string) => {
+    if (!user) return;
+    const target = projects.find((p) => p.id === projectId);
+    await deleteProjectCascadeFromCloud(projectId);
+
+    const nextProjects = projects.filter((p) => p.id !== projectId);
+    const nextEvalRuns = evalRuns.filter((r) => r.projectId !== projectId);
+
+    setProjects(nextProjects);
+    setAgentVersions((prev) => prev.filter((v) => v.projectId !== projectId));
+    setTraces((prev) => prev.filter((t) => t.projectId !== projectId));
+    setTestCases((prev) => prev.filter((tc) => tc.projectId !== projectId));
+    setEvalRuns(nextEvalRuns);
+    setEvalResults((prev) => prev.filter((res) => res.projectId !== projectId));
+    setSavedReports((prev) => prev.filter((rep) => rep.projectId !== projectId));
+
+    const nextActiveId =
+      activeProjectId === projectId ? (nextProjects[0]?.id ?? '') : activeProjectId;
+    const nextDashScope =
+      dashboardScope === projectId
+        ? nextProjects.length > 1
+          ? 'all'
+          : nextActiveId || 'all'
+        : dashboardScope;
+
+    setActiveProjectId(nextActiveId);
+    setDashboardScope(nextDashScope);
+    setRunnerInitialVersionId(undefined);
+    setInspectedResult((prev) => (prev?.projectId === projectId ? null : prev));
+    const latestRunForNext = nextEvalRuns.find((r) => r.projectId === nextActiveId);
+    setSelectedRunId(latestRunForNext?.id ?? null);
+    persistProjectScope(user.uid, nextActiveId, nextDashScope);
+    showToast(
+      target
+        ? `Permanently deleted "${target.name}" and all associated workspace records.`
+        : 'Project and all associated records were permanently deleted.',
+      'success'
+    );
   };
 
   const handleSaveTestCase = (tc: TestCase, isNew: boolean) => {
@@ -448,39 +632,53 @@ function ValenceApp() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-16 px-4 md:px-7 bg-[#0B0C0E]/90 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 flex-1 min-w-0">
+        <header className="sticky top-0 z-30 h-16 px-3 sm:px-4 md:px-7 bg-[#0B0C0E]/90 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-2 sm:gap-3 no-print">
+          <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 rounded-lg text-[#9BA3B2] hover:text-white hover:bg-white/[0.06]"
+              className="lg:hidden p-2 rounded-lg text-[#9BA3B2] hover:text-white hover:bg-white/[0.06] shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
 
+            <ProjectSwitcher
+              projects={projects}
+              agentVersions={agentVersions}
+              evalRuns={evalRuns}
+              activeProjectId={activeProjectId}
+              dashboardScope={dashboardScope}
+              isOnDashboard={activeSection === 'dashboard'}
+              disabled={isEvalRunning}
+              onSelectProject={(projectId) => handleSelectProject(projectId)}
+              onSelectAllProjects={handleSelectAllProjects}
+              onCreateNewProject={handleOpenNewProjectFromHeader}
+            />
+
             <button
               type="button"
               onClick={() => setSearchModalOpen(true)}
-              className="flex items-center justify-between gap-3 w-full max-w-md px-3.5 py-2 rounded-xl bg-[#14171B] hover:bg-[#191D23] border border-white/[0.07] text-[13px] text-[#7E8696] transition-colors cursor-pointer"
+              aria-label="Search projects, tests, or runs"
+              className="flex items-center justify-center sm:justify-between gap-2 sm:gap-3 w-9 h-9 px-0 sm:w-full sm:max-w-sm sm:px-3 rounded-xl bg-[#14171B] hover:bg-[#191D23] border border-white/[0.07] text-[13px] text-[#7E8696] transition-colors cursor-pointer shrink-0 sm:shrink sm:min-w-0"
             >
-              <span className="flex items-center gap-2.5 truncate">
+              <span className="flex items-center gap-2 truncate">
                 <Search className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Search projects, tests, or results...</span>
+                <span className="truncate hidden sm:inline">Search projects, tests, or runs...</span>
               </span>
-              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] text-[11px] font-mono text-[#9BA3B2] shrink-0">
+              <kbd className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] text-[11px] font-mono text-[#9BA3B2] shrink-0">
                 ⌘K
               </kbd>
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setActiveSection('settings')}
-              className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 sm:gap-2.5 p-1 sm:px-3 sm:py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+              <Cloud className="hidden sm:block w-3.5 h-3.5 text-emerald-400" />
               <span className="hidden sm:inline max-w-[160px] truncate">
                 {userProfile?.displayName || user.email}
               </span>
@@ -502,7 +700,7 @@ function ValenceApp() {
         </header>
 
         {/* Active View Viewport */}
-        <main className="flex-1 px-4 md:px-7 py-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 px-3.5 sm:px-4 md:px-7 py-5 sm:py-6 max-w-[1440px] w-full mx-auto">
           {workspaceLoading ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-[#8E96A5]">
               <Loader2 className="w-5 h-5 animate-spin text-white/70" />
@@ -518,8 +716,13 @@ function ValenceApp() {
                   testCases={testCases}
                   evalRuns={evalRuns}
                   evalResults={evalResults}
+                  dashboardScope={dashboardScope}
+                  onChangeScope={handleDashboardScopeChange}
                   onNavigate={setActiveSection}
-                  onInspectRun={(runId) => {
+                  onInspectRun={(runId, projectId) => {
+                    if (projectId && projectId !== activeProjectId) {
+                      handleSelectProject(projectId, true);
+                    }
                     setSelectedRunId(runId);
                     setActiveSection('results');
                   }}
@@ -532,10 +735,17 @@ function ValenceApp() {
                   projects={projects}
                   activeProjectId={activeProjectId}
                   agentVersions={agentVersions}
+                  traces={traces}
+                  testCases={testCases}
                   evalRuns={evalRuns}
-                  onSelectProject={setActiveProjectId}
+                  evalResults={evalResults}
+                  savedReports={savedReports}
+                  userEmail={user.email || ''}
+                  openNewProjectNonce={newProjectNonce}
+                  onSelectProject={(projectId) => handleSelectProject(projectId, true)}
                   onCreateProject={handleCreateProject}
                   onCreateAgentVersion={handleCreateAgentVersion}
+                  onDeleteProjectCascade={handleDeleteProjectCascade}
                   onRunWithVersion={(versionId) => {
                     setRunnerInitialVersionId(versionId);
                     setActiveSection('runner');
@@ -545,19 +755,23 @@ function ValenceApp() {
 
               {activeSection === 'traces' && (
                 <TraceExplorerView
-                  traces={traces}
+                  key={`traces_${activeProjectId}`}
+                  traces={projectTraces}
+                  activeProject={activeProject}
                   activeProjectId={activeProjectId}
                   ownerId={ownerId}
                   generatingTests={generatingTests}
                   onImportTraces={handleImportTraces}
                   onGenerateTests={handleGenerateTests}
-                  onGoToProjects={() => setActiveSection('projects')}
+                  onGoToProjects={handleOpenNewProjectFromHeader}
                 />
               )}
 
               {activeSection === 'test_cases' && (
                 <TestCasesView
-                  testCases={testCases}
+                  key={`tests_${activeProjectId}`}
+                  testCases={projectTestCases}
+                  activeProject={activeProject}
                   activeProjectId={activeProjectId}
                   ownerId={ownerId}
                   onSaveTestCase={handleSaveTestCase}
@@ -568,22 +782,27 @@ function ValenceApp() {
 
               {activeSection === 'runner' && (
                 <ScenarioRunnerView
+                  key={`runner_${activeProjectId}`}
+                  activeProject={activeProject}
                   activeProjectId={activeProjectId}
                   ownerId={ownerId}
-                  agentVersions={agentVersions}
-                  testCases={testCases}
+                  agentVersions={projectAgentVersions}
+                  testCases={projectTestCases}
                   initialVersionId={runnerInitialVersionId}
                   geminiConfigured={geminiConfigured}
                   defaultExecutionMode={defaultExecutionMode}
                   onRunCompleted={handleRunCompleted}
                   onInspectResult={setInspectedResult}
+                  onRunningChange={setIsEvalRunning}
                 />
               )}
 
               {activeSection === 'results' && (
                 <ResultsView
-                  evalRuns={evalRuns}
-                  evalResults={evalResults}
+                  key={`results_${activeProjectId}`}
+                  activeProject={activeProject}
+                  evalRuns={projectEvalRuns}
+                  evalResults={projectEvalResults}
                   selectedRunId={selectedRunId}
                   onSelectRunId={setSelectedRunId}
                   onInspectResult={setInspectedResult}
@@ -591,17 +810,25 @@ function ValenceApp() {
               )}
 
               {activeSection === 'comparisons' && (
-                <ComparisonsView evalRuns={evalRuns} evalResults={evalResults} />
+                <ComparisonsView
+                  key={`comparisons_${activeProjectId}`}
+                  activeProject={activeProject}
+                  evalRuns={projectEvalRuns}
+                  evalResults={projectEvalResults}
+                />
               )}
 
               {activeSection === 'reports' && (
                 <ReportsView
+                  key={`reports_${activeProjectId}`}
                   project={activeProject}
                   ownerId={ownerId}
-                  evalRuns={evalRuns}
-                  evalResults={evalResults}
-                  savedReports={savedReports}
+                  user={user}
+                  evalRuns={projectEvalRuns}
+                  evalResults={projectEvalResults}
+                  savedReports={projectSavedReports}
                   onSaveReport={handleSaveReport}
+                  onNotify={showToast}
                 />
               )}
 
@@ -638,8 +865,11 @@ function ValenceApp() {
         testCases={testCases}
         evalRuns={evalRuns}
         onJumpToSection={setActiveSection}
-        onJumpToProject={setActiveProjectId}
-        onJumpToRun={(runId) => {
+        onJumpToProject={(projectId) => handleSelectProject(projectId, true)}
+        onJumpToRun={(runId, projectId) => {
+          if (projectId && projectId !== activeProjectId) {
+            handleSelectProject(projectId, true);
+          }
           setSelectedRunId(runId);
           setActiveSection('results');
         }}
@@ -664,7 +894,7 @@ function ValenceApp() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl text-[13px] font-medium shadow-2xl border backdrop-blur-md max-w-md ${
+          className={`fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 px-4 py-3 rounded-xl text-[13px] font-medium shadow-2xl border backdrop-blur-md sm:max-w-md ${
             toast.tone === 'success'
               ? 'bg-[#121C17]/95 border-emerald-500/30 text-emerald-200'
               : toast.tone === 'error'
@@ -683,6 +913,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ValenceApp />
+      <RateLimitBanner />
     </ErrorBoundary>
   );
 }

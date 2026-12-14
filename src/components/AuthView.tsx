@@ -56,8 +56,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   // OTP state (used ONLY during registration and forgot password)
   const [otpStep, setOtpStep] = useState<'form' | 'otp' | 'reset_sent'>('form');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [otpDelivery, setOtpDelivery] = useState<'smtp' | 'local_preview'>('smtp');
-  const [previewCode, setPreviewCode] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
@@ -83,7 +81,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   function resetTransientState() {
     setOtpStep('form');
     setOtpDigits(['', '', '', '', '', '']);
-    setPreviewCode(null);
     setErrorMessage(null);
     setInfoMessage(null);
   }
@@ -126,12 +123,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
       otpRefs.current[index - 1]?.focus();
     }
-  };
-
-  const fillPreviewOtp = () => {
-    if (!previewCode || previewCode.length !== 6) return;
-    setOtpDigits(previewCode.split(''));
-    otpRefs.current[5]?.focus();
   };
 
   // --- Minimal Sign In (Email + Password only, zero OTP) ---
@@ -198,12 +189,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       const res = await sendAuthOtpApi(trimmedEmail, 'registration');
       if (!res.sent) {
-        setErrorMessage(res.error || 'Unable to send verification code.');
+        setErrorMessage(res.error || 'Unable to send verification code right now.');
         if (res.cooldownSeconds) setResendCooldown(res.cooldownSeconds);
         return;
       }
-      setOtpDelivery(res.delivery);
-      setPreviewCode(res.previewCode ?? null);
       setOtpDigits(['', '', '', '', '', '']);
       setResendCooldown(30);
       setOtpStep('otp');
@@ -269,12 +258,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       const res = await sendAuthOtpApi(trimmedEmail, 'password_reset');
       if (!res.sent) {
-        setErrorMessage(res.error || 'Unable to send reset verification code.');
+        setErrorMessage(res.error || 'Unable to send reset verification code right now.');
         if (res.cooldownSeconds) setResendCooldown(res.cooldownSeconds);
         return;
       }
-      setOtpDelivery(res.delivery);
-      setPreviewCode(res.previewCode ?? null);
       setOtpDigits(['', '', '', '', '', '']);
       setResendCooldown(30);
       setOtpStep('otp');
@@ -327,15 +314,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       const res = await sendAuthOtpApi(trimmedEmail, purpose);
       if (!res.sent) {
-        setErrorMessage(res.error || 'Unable to resend code.');
+        setErrorMessage(res.error || 'Unable to resend code right now.');
         if (res.cooldownSeconds) setResendCooldown(res.cooldownSeconds);
         return;
       }
-      setOtpDelivery(res.delivery);
-      setPreviewCode(res.previewCode ?? null);
       setOtpDigits(['', '', '', '', '', '']);
       setResendCooldown(30);
-      setInfoMessage('A fresh 6-digit verification code has been issued.');
+      setInfoMessage('A fresh 6-digit verification code has been emailed to you.');
     } finally {
       setSubmitting(false);
     }
@@ -421,7 +406,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 14, scale: 0.99 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-          className="surface-luxury-card w-full max-w-[448px] rounded-2xl p-7 sm:p-8"
+          className="surface-luxury-card w-full max-w-[448px] rounded-2xl p-5 sm:p-8"
         >
           {/* Card Brand Heading */}
           <div className="text-center mb-6">
@@ -740,38 +725,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </div>
               </div>
 
-              {/* Transparent local-preview notice when SMTP is not yet configured */}
-              {otpDelivery === 'local_preview' && previewCode && (
-                <div className="rounded-xl bg-white/[0.04] border border-white/[0.12] px-4 py-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11.5px] uppercase tracking-[0.12em] text-[#9BA3B2]">
-                      Local Verification Preview
-                    </span>
-                    <button
-                      type="button"
-                      onClick={fillPreviewOtp}
-                      className="text-[11.5px] font-medium text-white underline underline-offset-4 decoration-white/30 hover:decoration-white cursor-pointer"
-                    >
-                      Auto-fill
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-[20px] tracking-[0.25em] text-white font-semibold tabular-nums">
-                      {previewCode}
-                    </span>
-                    <span className="text-[11px] text-[#7F8899]">
-                      Configure SMTP_* in .env for live email
-                    </span>
-                  </div>
-                </div>
-              )}
-
               {/* 6-digit OTP Input Grid */}
               <div>
                 <label className="block text-[12px] font-medium text-[#A3AAB8] mb-2">
                   Enter 6-Digit Code
                 </label>
-                <div className="grid grid-cols-6 gap-2">
+                <div className="grid grid-cols-6 gap-1.5 sm:gap-2">
                   {otpDigits.map((digit, idx) => (
                     <input
                       key={idx}

@@ -33,11 +33,8 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               <h2 className="text-base font-semibold text-white">Workspace Recovery Required</h2>
             </div>
             <p className="text-sm text-[#A3AAB8] leading-relaxed">
-              Valence encountered an unexpected runtime error while rendering this view. Your local session and cloud records remain safe.
+              Valence encountered an unexpected issue while rendering this view. Your session and cloud records remain safe—reload to resume.
             </p>
-            <pre className="text-xs font-mono bg-[#0B0C0E] border border-white/10 rounded-lg p-3 text-red-300/90 overflow-x-auto max-h-40">
-              {this.state.errorMessage}
-            </pre>
             <button
               type="button"
               onClick={() => {

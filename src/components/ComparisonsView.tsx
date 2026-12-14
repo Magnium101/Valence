@@ -19,20 +19,25 @@ import {
   YAxis,
 } from 'recharts';
 import { compareRunsApi } from '../lib/api';
+import { AnimatedNumber } from './AnimatedNumber';
 import {
   CATEGORY_LABELS,
+  DOMAIN_LABELS,
   type ComparisonCaseDiff,
   type ComparisonSummary,
   type EvalResult,
   type EvalRun,
+  type Project,
 } from '../types/assurance';
 
 interface ComparisonsViewProps {
+  activeProject: Project | undefined;
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
 }
 
 export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
+  activeProject,
   evalRuns,
   evalResults,
 }) => {
@@ -47,6 +52,15 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [comparison, setComparison] = useState<ComparisonSummary | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!evalRuns.some((r) => r.id === baselineId)) {
+      setBaselineId(defaultBaseline);
+    }
+    if (!evalRuns.some((r) => r.id === candidateId)) {
+      setCandidateId(defaultCandidate);
+    }
+  }, [evalRuns, baselineId, candidateId, defaultBaseline, defaultCandidate]);
 
   const baselineRun = evalRuns.find((r) => r.id === baselineId);
   const candidateRun = evalRuns.find((r) => r.id === candidateId);
@@ -133,13 +147,24 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Compare two agent runs over compatible test suites to isolate regressions, improvements, and behavioral diffs before release.
           </p>
+          {activeProject && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+            </div>
+          )}
         </div>
         <div className="surface-panel rounded-2xl p-12 text-center space-y-2.5">
           <h2 className="text-[16px] font-semibold text-white">
-            At least two evaluation runs are required to compare versions
+            {activeProject
+              ? `At least two runs in "${activeProject.name}" are required to compare versions`
+              : 'At least two evaluation runs are required to compare versions'}
           </h2>
           <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
-            You currently have {evalRuns.length} completed run{evalRuns.length === 1 ? '' : 's'}. Register a candidate agent version and run your test suite twice to unlock side-by-side regression diffs.
+            This project currently has {evalRuns.length} completed run{evalRuns.length === 1 ? '' : 's'}. Register a candidate agent version and run your test suite twice to unlock side-by-side regression diffs.
           </p>
         </div>
       </div>
@@ -153,6 +178,15 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
         <p className="text-[13.5px] text-[#8E96A5] mt-1">
           Compare two agent runs over compatible test suites to isolate regressions, improvements, and behavioral diffs before release.
         </p>
+        {activeProject && (
+          <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+            <span>Active project</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+            <span aria-hidden="true">·</span>
+            <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+          </div>
+        )}
       </div>
 
       {/* Dual Run Selector */}
@@ -210,12 +244,17 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
       ) : (
         <>
           {/* Delta KPI Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3.5">
             <div className="surface-panel rounded-xl p-4">
               <div className="text-[11.5px] text-[#7E8696]">Overall Score Delta</div>
               <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
                 <span className="text-[20px] font-bold text-white">
-                  {comparison.candidateOverallScore.toFixed(1)}%
+                  <AnimatedNumber
+                    value={comparison.candidateOverallScore}
+                    decimals={1}
+                    suffix="%"
+                    resetKey={`${baselineId}_${candidateId}`}
+                  />
                 </span>
                 <span
                   className={`text-[12.5px] font-semibold ${
@@ -234,7 +273,12 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
               <div className="text-[11.5px] text-[#7E8696]">Pass Rate Delta</div>
               <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
                 <span className="text-[20px] font-bold text-white">
-                  {comparison.candidatePassRate.toFixed(1)}%
+                  <AnimatedNumber
+                    value={comparison.candidatePassRate}
+                    decimals={1}
+                    suffix="%"
+                    resetKey={`${baselineId}_${candidateId}`}
+                  />
                 </span>
                 <span
                   className={`text-[12.5px] font-semibold ${
@@ -258,7 +302,10 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
                   comparison.regressionsCount > 0 ? 'text-red-400' : 'text-emerald-400'
                 }`}
               >
-                {comparison.regressionsCount}
+                <AnimatedNumber
+                  value={comparison.regressionsCount}
+                  resetKey={`${baselineId}_${candidateId}`}
+                />
               </div>
               <div className="text-[11px] text-[#6E7685] mt-1">Pass → Fail shifts</div>
             </div>
@@ -266,7 +313,10 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
             <div className="surface-panel rounded-xl p-4">
               <div className="text-[11.5px] text-[#7E8696]">Improvements</div>
               <div className="mt-1 text-[22px] font-bold font-mono tabular-nums text-emerald-400">
-                {comparison.improvementsCount}
+                <AnimatedNumber
+                  value={comparison.improvementsCount}
+                  resetKey={`${baselineId}_${candidateId}`}
+                />
               </div>
               <div className="text-[11px] text-[#6E7685] mt-1">Fail → Pass fixes</div>
             </div>
@@ -274,7 +324,10 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
             <div className="surface-panel rounded-xl p-4">
               <div className="text-[11.5px] text-[#7E8696]">Shared Test Suite</div>
               <div className="mt-1 text-[22px] font-bold font-mono tabular-nums text-white">
-                {comparison.sharedTestCount}
+                <AnimatedNumber
+                  value={comparison.sharedTestCount}
+                  resetKey={`${baselineId}_${candidateId}`}
+                />
               </div>
               <div className="text-[11px] text-[#6E7685] mt-1">Matched scenarios</div>
             </div>
@@ -345,7 +398,7 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
               <h2 className="text-[15px] font-semibold text-white">
                 Case-by-Case Behavioral Diff ({filteredDiffs.length})
               </h2>
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0E1014] border border-white/[0.06]">
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0E1014] border border-white/[0.06] overflow-x-auto max-w-full">
                 {(
                   [
                     { id: 'all', label: 'All' },
@@ -358,7 +411,7 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setDiffFilter(tab.id)}
-                    className={`px-3 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+                    className={`px-3 py-1 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       diffFilter === tab.id
                         ? 'bg-white/[0.1] text-white'
                         : 'text-[#8E96A5] hover:text-white'
@@ -383,7 +436,7 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setExpandedId(isOpen ? null : diff.testCaseId)}
-                        className="w-full px-5 py-3.5 text-left hover:bg-white/[0.03] transition-colors flex flex-wrap items-center justify-between gap-4 cursor-pointer"
+                        className="w-full px-4 sm:px-5 py-3.5 text-left hover:bg-white/[0.03] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 cursor-pointer"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-[13.5px] font-medium text-white">
@@ -394,13 +447,13 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-5 shrink-0">
-                          <div className="text-right font-mono tabular-nums text-[12.5px]">
+                        <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-5 shrink-0 w-full sm:w-auto">
+                          <div className="text-left sm:text-right font-mono tabular-nums text-[12.5px]">
                             <span className="text-[#8E96A5]">{diff.baselineScore}%</span>
-                            <span className="text-[#6E7685] mx-2">→</span>
+                            <span className="text-[#6E7685] mx-1.5">→</span>
                             <span className="text-white font-semibold">{diff.candidateScore}%</span>
                             <span
-                              className={`ml-2 text-[11.5px] ${
+                              className={`ml-1.5 text-[11.5px] ${
                                 diff.scoreDelta > 0
                                   ? 'text-emerald-400'
                                   : diff.scoreDelta < 0
@@ -411,11 +464,11 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
                               ({diff.scoreDelta > 0 ? `+${diff.scoreDelta}` : diff.scoreDelta})
                             </span>
                           </div>
-                          <div className="w-28">{renderChangeLabel(diff)}</div>
+                          <div className="sm:w-28">{renderChangeLabel(diff)}</div>
                           {isOpen ? (
-                            <ChevronUp className="w-4 h-4 text-[#8E96A5]" />
+                            <ChevronUp className="w-4 h-4 text-[#8E96A5] shrink-0" />
                           ) : (
-                            <ChevronDown className="w-4 h-4 text-[#8E96A5]" />
+                            <ChevronDown className="w-4 h-4 text-[#8E96A5] shrink-0" />
                           )}
                         </div>
                       </button>

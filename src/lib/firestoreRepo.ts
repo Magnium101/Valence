@@ -382,3 +382,45 @@ export async function saveReportToCloud(report: SavedReport): Promise<void> {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
+
+export async function deleteProjectCascadeFromCloud(projectId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const cleanProjectId = sanitizeId(projectId);
+  const childCollections = [
+    'agentVersions',
+    'traces',
+    'testCases',
+    'evalRuns',
+    'evalResults',
+    'reports',
+  ] as const;
+
+  try {
+    const refsToDelete = [doc(db, 'projects', cleanProjectId)];
+
+    for (const colName of childCollections) {
+      // Single-field ownerId query avoids missing composite index errors while respecting owner-only rules
+      const q = query(collection(db, colName), where('ownerId', '==', uid));
+      const snap = await getDocs(q);
+      for (const docSnap of snap.docs) {
+        if (docSnap.data().projectId === cleanProjectId) {
+          refsToDelete.push(docSnap.ref);
+        }
+      }
+    }
+
+    // Commit deletions in safe chunks under Firestore's 500-op writeBatch limit
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < refsToDelete.length; i += CHUNK_SIZE) {
+      const chunk = refsToDelete.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `projects/${cleanProjectId}`);
+  }
+}

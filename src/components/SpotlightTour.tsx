@@ -204,6 +204,14 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
         Math.max(16, rect.top - 16),
         viewport.height - cardEstHeight - 16
       );
+    } else if (isLeftSidebar && viewport.width < 1024) {
+      // On narrow mobile screens, dock card cleanly at bottom or top opposite the spotlighted nav row
+      cardLeft = Math.max(16, (viewport.width - cardWidth) / 2);
+      const targetCenterY = rect.top + rect.height / 2;
+      cardTop =
+        targetCenterY < viewport.height * 0.55
+          ? Math.max(16, viewport.height - cardEstHeight - 16)
+          : 16;
     } else if (rect.top + rect.height + 18 + cardEstHeight <= viewport.height - 16) {
       // Float neatly below target button
       cardLeft = Math.min(

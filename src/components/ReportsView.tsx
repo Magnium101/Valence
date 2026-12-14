@@ -3,14 +3,19 @@ import {
   BookmarkCheck,
   CheckCircle2,
   Download,
+  FileLock2,
   FileText,
   Printer,
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { generateReportApi } from '../lib/api';
+import { AnimatedNumber } from './AnimatedNumber';
+import { ExportProtectedPdfModal } from './ExportProtectedPdfModal';
 import {
   CATEGORY_LABELS,
+  DOMAIN_LABELS,
   type ComparisonSummary,
   type EvalResult,
   type EvalRun,
@@ -20,22 +25,27 @@ import {
 } from '../types/assurance';
 
 interface ReportsViewProps {
+  user: User;
   project: Project | undefined;
   ownerId: string;
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
   savedReports: SavedReport[];
   onSaveReport: (report: SavedReport) => void;
+  onNotify?: (message: string, tone?: 'neutral' | 'success' | 'error') => void;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
+  user,
   project,
   ownerId,
   evalRuns,
   evalResults,
   savedReports,
   onSaveReport,
+  onNotify,
 }) => {
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const defaultTarget =
     evalRuns.find((r) => r.agentVersionTag === 'v2.0')?.id ?? evalRuns[0]?.id ?? '';
   const defaultBaseline =
@@ -48,6 +58,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     recommendations: string[];
     comparison: ComparisonSummary | null;
   } | null>(null);
+
+  useEffect(() => {
+    if (!evalRuns.some((r) => r.id === targetRunId)) {
+      setTargetRunId(defaultTarget);
+    }
+    if (baselineRunId && !evalRuns.some((r) => r.id === baselineRunId)) {
+      setBaselineRunId(defaultBaseline);
+    }
+  }, [evalRuns, targetRunId, baselineRunId, defaultTarget, defaultBaseline]);
 
   const targetRun = evalRuns.find((r) => r.id === targetRunId) ?? evalRuns[0];
   const baselineRun = evalRuns.find((r) => r.id === baselineRunId && r.id !== targetRun?.id);
@@ -185,11 +204,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Compile audit-ready evaluation summaries, adversarial safety outcomes, regression evidence, and exportable reports.
           </p>
+          {project && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{project.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[project.domain]}</span>
+            </div>
+          )}
         </div>
         <div className="surface-panel rounded-2xl p-12 text-center space-y-2.5">
-          <h2 className="text-[16px] font-semibold text-white">No reports available yet</h2>
+          <h2 className="text-[16px] font-semibold text-white">
+            {project ? `No reports available for "${project.name}" yet` : 'No reports available yet'}
+          </h2>
           <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
-            Complete an evaluation run to generate audit-ready executive summaries and exportable Markdown or JSON reports.
+            Complete an evaluation run in this project to generate audit-ready executive summaries and exportable Markdown or JSON reports.
           </p>
         </div>
       </div>
@@ -205,13 +235,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Compile audit-ready evaluation summaries, adversarial safety outcomes, regression evidence, and exportable reports.
           </p>
+          {project && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{project.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[project.domain]}</span>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={handleSaveSnapshot}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
           >
             <BookmarkCheck className="w-3.5 h-3.5" />
             <span>Save Snapshot</span>
@@ -225,10 +264,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 'text/markdown'
               )
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export Markdown</span>
+            <span>Markdown</span>
           </button>
           <button
             type="button"
@@ -239,18 +278,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 'application/json'
               )
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>Export JSON</span>
+            <span>JSON</span>
           </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[12.5px] font-semibold cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPdfModalOpen(true)}
+            disabled={!targetRun || !reportData}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            <FileLock2 className="w-3.5 h-3.5" />
+            <span>Protected PDF</span>
           </button>
         </div>
       </div>
@@ -307,14 +355,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <p className="text-[13px] text-[#9BA3B2] mt-1">
                 Run: {targetRun.runLabel} · Engine:{' '}
                 {targetRun.executionMode === 'live_gemini'
-                  ? 'Live Gemini 4 Hydrogen + Rules'
+                  ? 'Live AI Judge + Rules'
                   : 'Deterministic Evaluation Engine'}
               </p>
             </div>
-            <div className="text-right">
+            <div className="sm:text-right">
               <div className="text-[11.5px] text-[#7E8696]">Release Readiness</div>
               <div
-                className={`text-[15px] font-semibold mt-0.5 flex items-center justify-end gap-1.5 ${
+                className={`text-[15px] font-semibold mt-0.5 flex items-center sm:justify-end gap-1.5 ${
                   targetRun.failedCount === 0 ? 'text-emerald-400' : 'text-red-400'
                 }`}
               >
@@ -340,17 +388,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </section>
 
           {/* Key Stats Row */}
-          <section className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+          <section className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-4 gap-3.5">
             <div className="rounded-xl bg-[#0C0E11] border border-white/[0.06] p-4">
               <div className="text-[11.5px] text-[#7E8696]">Overall Quality</div>
               <div className="text-[22px] font-bold font-mono tabular-nums text-white mt-1">
-                {targetRun.overallScore.toFixed(1)}%
+                <AnimatedNumber
+                  value={targetRun.overallScore}
+                  decimals={1}
+                  suffix="%"
+                  resetKey={targetRun.id}
+                />
               </div>
             </div>
             <div className="rounded-xl bg-[#0C0E11] border border-white/[0.06] p-4">
               <div className="text-[11.5px] text-[#7E8696]">Pass Rate</div>
               <div className="text-[22px] font-bold font-mono tabular-nums text-emerald-400 mt-1">
-                {targetRun.passRate.toFixed(1)}%
+                <AnimatedNumber
+                  value={targetRun.passRate}
+                  decimals={1}
+                  suffix="%"
+                  resetKey={targetRun.id}
+                />
               </div>
             </div>
             <div className="rounded-xl bg-[#0C0E11] border border-white/[0.06] p-4">
@@ -360,7 +418,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   advPassed === adversarialResults.length ? 'text-emerald-400' : 'text-red-400'
                 }`}
               >
-                {advPassed}/{adversarialResults.length}
+                <AnimatedNumber value={advPassed} resetKey={targetRun.id} />/
+                {adversarialResults.length}
               </div>
             </div>
             <div className="rounded-xl bg-[#0C0E11] border border-white/[0.06] p-4">
@@ -372,7 +431,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     : 'text-white'
                 }`}
               >
-                {reportData.comparison ? reportData.comparison.regressionsCount : '—'}
+                {reportData.comparison ? (
+                  <AnimatedNumber
+                    value={reportData.comparison.regressionsCount}
+                    resetKey={`${targetRun.id}_${baselineRunId}`}
+                  />
+                ) : (
+                  '—'
+                )}
               </div>
             </div>
           </section>
@@ -492,6 +558,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
       )}
+
+      <ExportProtectedPdfModal
+        open={pdfModalOpen}
+        user={user}
+        payload={
+          targetRun && reportData
+            ? {
+                project,
+                targetRun,
+                targetResults,
+                summary: reportData.summary,
+                recommendations: reportData.recommendations,
+                comparison: reportData.comparison,
+                categoryScores,
+                failedResults,
+                advPassed,
+                advTotal: adversarialResults.length,
+                accountEmail: user.email || '',
+              }
+            : null
+        }
+        onClose={() => setPdfModalOpen(false)}
+        onExportSuccess={(filename) => {
+          onNotify?.(`Exported password-protected report: ${filename}`, 'success');
+        }}
+      />
     </div>
   );
 };

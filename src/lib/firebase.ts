@@ -1,9 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAdditionalUserInfo,
   getAuth,
   GoogleAuthProvider,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -68,8 +70,8 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Cloud sync error:', JSON.stringify(errInfo));
+  throw new Error('Unable to sync your changes right now. Please try again.');
 }
 
 export async function testConnection(): Promise<boolean> {
@@ -78,10 +80,9 @@ export async function testConnection(): Promise<boolean> {
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration. Firestore client is offline.');
+      console.error('Cloud workspace appears offline.');
       return false;
     }
-    // Permission denied from server confirms online connectivity with active security rules.
     return true;
   }
 }
@@ -123,6 +124,20 @@ export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
 
+export function userHasPasswordProvider(user: User | null): boolean {
+  if (!user) return false;
+  return user.providerData.some((p) => p.providerId === 'password');
+}
+
+export async function verifyCurrentLoginPassword(password: string): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.email) {
+    throw new Error('Please sign in again before exporting a protected report.');
+  }
+  const credential = EmailAuthProvider.credential(currentUser.email, password);
+  await reauthenticateWithCredential(currentUser, credential);
+}
+
 export function mapFirebaseAuthError(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -130,24 +145,28 @@ export function mapFirebaseAuthError(error: unknown): string {
       : '';
   switch (code) {
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in your Firebase Console. Go to Firebase Console -> Authentication -> Sign-in method -> enable Email/Password, or use Continue with Google.';
+      return 'Email sign-in is currently unavailable. Please use Continue with Google or try again shortly.';
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Try signing in instead (or use Google Sign-In if you registered with Google).';
+      return 'An account with this email already exists. Try signing in instead or use Continue with Google.';
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'Invalid email or password. If you originally created this account with Google, please use Continue with Google.';
+      return 'Invalid email or password. If you originally signed up with Google, please use Continue with Google.';
     case 'auth/weak-password':
       return 'Password is too weak. Use at least 8 characters with letters and numbers.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment before trying again.';
+    case 'auth/requires-recent-login':
+      return 'For your security, please sign out and sign back in to confirm your identity.';
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in popup was closed before completing.';
+      return 'Google sign-in was closed before completing.';
     case 'auth/popup-blocked':
-      return 'Sign-in popup was blocked by the browser. Allow popups for this site and try again.';
+      return 'Sign-in window was blocked by your browser. Please allow popups and try again.';
+    case 'auth/network-request-failed':
+      return 'Network connection interrupted. Please check your connection and try again.';
     default:
-      return error instanceof Error ? error.message : 'Authentication failed. Please try again.';
+      return 'Authentication could not be completed. Please try again.';
   }
 }

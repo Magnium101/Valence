@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  FolderKanban,
   FolderPlus,
   GitCompareArrows,
   Layers,
@@ -23,8 +24,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AnimatedNumber } from './AnimatedNumber';
 import {
   CATEGORY_LABELS,
+  DOMAIN_LABELS,
   type AgentVersion,
   type EvalResult,
   type EvalRun,
@@ -44,8 +47,10 @@ interface DashboardViewProps {
   testCases: TestCase[];
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
+  dashboardScope: 'all' | string;
+  onChangeScope: (scope: 'all' | string) => void;
   onNavigate: (section: NavSection) => void;
-  onInspectRun: (runId: string) => void;
+  onInspectRun: (runId: string, projectId: string) => void;
   onInspectResult: (result: EvalResult) => void;
 }
 
@@ -58,65 +63,170 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   testCases,
   evalRuns,
   evalResults,
+  dashboardScope,
+  onChangeScope,
   onNavigate,
   onInspectRun,
   onInspectResult,
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
+  const scopedProject = useMemo(
+    () =>
+      dashboardScope === 'all'
+        ? null
+        : projects.find((p) => p.id === dashboardScope) ?? null,
+    [projects, dashboardScope]
+  );
+  const isAllScope = scopedProject === null;
+
+  const scopedVersions = useMemo(
+    () =>
+      isAllScope
+        ? agentVersions
+        : agentVersions.filter((v) => v.projectId === scopedProject.id),
+    [agentVersions, isAllScope, scopedProject]
+  );
+
+  const scopedTraces = useMemo(
+    () => (isAllScope ? traces : traces.filter((t) => t.projectId === scopedProject.id)),
+    [traces, isAllScope, scopedProject]
+  );
+
+  const scopedTests = useMemo(
+    () =>
+      isAllScope ? testCases : testCases.filter((tc) => tc.projectId === scopedProject.id),
+    [testCases, isAllScope, scopedProject]
+  );
+
+  const scopedRuns = useMemo(
+    () => (isAllScope ? evalRuns : evalRuns.filter((r) => r.projectId === scopedProject.id)),
+    [evalRuns, isAllScope, scopedProject]
+  );
+
+  const scopedResults = useMemo(
+    () =>
+      isAllScope ? evalResults : evalResults.filter((r) => r.projectId === scopedProject.id),
+    [evalResults, isAllScope, scopedProject]
+  );
+
   const sortedRuns = useMemo(
-    () => [...evalRuns].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
-    [evalRuns]
+    () =>
+      [...scopedRuns].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      ),
+    [scopedRuns]
   );
 
   const latestRun = sortedRuns[0];
   const previousRun = sortedRuns[1];
 
+  const projectNameById = (id: string) =>
+    projects.find((p) => p.id === id)?.name ?? 'Project Workspace';
+
+  // Group runs by project for true per-project latest score & regression aggregation in All Projects mode
+  const runsByProject = useMemo(() => {
+    const map = new Map<string, EvalRun[]>();
+    for (const run of sortedRuns) {
+      const list = map.get(run.projectId) ?? [];
+      list.push(run);
+      map.set(run.projectId, list);
+    }
+    return map;
+  }, [sortedRuns]);
+
   const stats = useMemo(() => {
-    const overallScore = latestRun ? latestRun.overallScore : 0;
-    const scoreDelta =
-      latestRun && previousRun
-        ? Math.round((latestRun.overallScore - previousRun.overallScore) * 10) / 10
-        : 0;
-    const totalPassed = evalResults.filter((r) => r.finalVerdict === 'passed').length;
-    const totalFailed = evalResults.filter(
+    const totalPassed = scopedResults.filter((r) => r.finalVerdict === 'passed').length;
+    const totalFailed = scopedResults.filter(
       (r) => r.finalVerdict === 'failed' || r.finalVerdict === 'execution_error'
     ).length;
 
-    let regressionCount = 0;
-    if (previousRun && latestRun && previousRun.id !== latestRun.id) {
+    const countRegressionsForPair = (prev: EvalRun | undefined, curr: EvalRun | undefined) => {
+      if (!prev || !curr || prev.id === curr.id) return 0;
       const baseMap = new Map(
-        evalResults.filter((r) => r.runId === previousRun.id).map((r) => [r.testCaseId, r])
+        scopedResults.filter((r) => r.runId === prev.id).map((r) => [r.testCaseId, r])
       );
-      for (const cr of evalResults.filter((r) => r.runId === latestRun.id)) {
+      let count = 0;
+      for (const cr of scopedResults.filter((r) => r.runId === curr.id)) {
         const br = baseMap.get(cr.testCaseId);
         if (br && br.finalVerdict === 'passed' && cr.finalVerdict === 'failed') {
-          regressionCount++;
+          count++;
         }
       }
+      return count;
+    };
+
+    let overallScore = 0;
+    let scoreDelta = 0;
+    let regressionCount = 0;
+    let projectsWithRuns = 0;
+
+    if (isAllScope) {
+      const latestRuns = Array.from(runsByProject.values())
+        .map((list) => list[0])
+        .filter(Boolean);
+      projectsWithRuns = latestRuns.length;
+      if (latestRuns.length > 0) {
+        overallScore =
+          Math.round(
+            (latestRuns.reduce((sum, r) => sum + r.overallScore, 0) / latestRuns.length) * 10
+          ) / 10;
+      }
+      for (const list of runsByProject.values()) {
+        regressionCount += countRegressionsForPair(list[1], list[0]);
+      }
+    } else {
+      overallScore = latestRun ? latestRun.overallScore : 0;
+      scoreDelta =
+        latestRun && previousRun
+          ? Math.round((latestRun.overallScore - previousRun.overallScore) * 10) / 10
+          : 0;
+      regressionCount = countRegressionsForPair(previousRun, latestRun);
+      projectsWithRuns = latestRun ? 1 : 0;
     }
+
+    const aggregatePassRate =
+      totalPassed + totalFailed > 0
+        ? Math.round((totalPassed / (totalPassed + totalFailed)) * 100)
+        : 0;
 
     return {
       overallScore,
       scoreDelta,
-      totalRuns: evalRuns.length,
-      totalTests: testCases.length,
+      totalRuns: scopedRuns.length,
+      totalTests: scopedTests.length,
       totalPassed,
       totalFailed,
       regressionCount,
+      projectsWithRuns,
+      aggregatePassRate,
     };
-  }, [evalRuns, evalResults, testCases.length, latestRun, previousRun]);
+  }, [
+    isAllScope,
+    runsByProject,
+    scopedRuns.length,
+    scopedResults,
+    scopedTests.length,
+    latestRun,
+    previousRun,
+  ]);
 
-  // Trend chart data (strictly from real runs)
+  // Trend chart data (strictly from real runs within active scope)
   const trendData = useMemo(() => {
     const chron = [...sortedRuns].reverse();
-    return chron.map((r) => ({
-      label: r.agentVersionTag,
-      date: new Date(r.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-      passRate: r.passRate,
-      qualityScore: r.overallScore,
-    }));
-  }, [sortedRuns]);
+    return chron.map((r) => {
+      const projName = projects.find((p) => p.id === r.projectId)?.name ?? 'Project';
+      return {
+        label: isAllScope && projects.length > 1
+          ? `${projName.slice(0, 10)}${projName.length > 10 ? '…' : ''} · ${r.agentVersionTag}`
+          : r.agentVersionTag,
+        fullLabel: isAllScope ? `${projName} (${r.agentVersionTag})` : `${r.agentVersionTag} — ${r.runLabel}`,
+        date: new Date(r.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        passRate: r.passRate,
+        qualityScore: r.overallScore,
+      };
+    });
+  }, [sortedRuns, isAllScope, projects]);
 
   // Sparkline data only renders when >= 2 real runs exist
   const sparkData = useMemo(() => {
@@ -125,15 +235,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       i,
       score: d.qualityScore,
       runs: i + 1,
-      tests: Math.max(1, Math.round((testCases.length / trendData.length) * (i + 1))),
+      tests: Math.max(1, Math.round((scopedTests.length / trendData.length) * (i + 1))),
       pass: d.passRate,
       fail: Math.max(0, 100 - d.passRate),
     }));
-  }, [trendData, testCases.length]);
+  }, [trendData, scopedTests.length]);
 
-  // Category Breakdown strictly from real executed results
+  // Category Breakdown strictly from latest run(s) in current scope
   const categoryBreakdown = useMemo(() => {
-    const scope = latestRun ? evalResults.filter((r) => r.runId === latestRun.id) : evalResults;
+    let targetRunIds: Set<string>;
+    if (isAllScope) {
+      targetRunIds = new Set(
+        Array.from(runsByProject.values())
+          .map((list) => list[0]?.id)
+          .filter((id): id is string => Boolean(id))
+      );
+    } else {
+      targetRunIds = new Set(latestRun ? [latestRun.id] : []);
+    }
+
+    const scope =
+      targetRunIds.size > 0
+        ? scopedResults.filter((r) => targetRunIds.has(r.runId))
+        : scopedResults;
+
     const buckets = new Map<TestCategory, number[]>();
     for (const r of scope) {
       const list = buckets.get(r.category) ?? [];
@@ -148,11 +273,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 6);
-  }, [evalResults, latestRun]);
+  }, [isAllScope, runsByProject, scopedResults, latestRun]);
 
-  // Top Issues strictly from real failed results
+  // Top Issues strictly from real failed results in current scope
   const topIssues = useMemo(() => {
-    const failed = evalResults.filter((r) => r.finalVerdict !== 'passed');
+    const failed = scopedResults.filter((r) => r.finalVerdict !== 'passed');
     const counts = new Map<
       string,
       { label: string; count: number; severity: 'critical' | 'high' | 'medium'; sample: EvalResult }
@@ -181,25 +306,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ...item,
       pct: Math.round((item.count / maxCount) * 100),
     }));
-  }, [evalResults]);
+  }, [scopedResults]);
 
-  // Recent Activity strictly from real user records
+  // Recent Activity strictly from real user records in current scope
   const activityFeed = useMemo(() => {
     const items: { id: string; title: string; subtitle: string; time: string; onClick: () => void }[] = [];
     if (latestRun) {
+      const pName = projects.find((p) => p.id === latestRun.projectId)?.name ?? 'Project';
       items.push({
         id: `act_${latestRun.id}`,
         title: 'Evaluation completed',
-        subtitle: `${latestRun.runLabel} · ${latestRun.overallScore.toFixed(1)}%`,
+        subtitle: isAllScope
+          ? `${pName} · ${latestRun.agentVersionTag} (${latestRun.overallScore.toFixed(1)}%)`
+          : `${latestRun.runLabel} · ${latestRun.overallScore.toFixed(1)}%`,
         time: new Date(latestRun.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        onClick: () => onInspectRun(latestRun.id),
+        onClick: () => onInspectRun(latestRun.id, latestRun.projectId),
       });
     }
-    if (traces.length > 0) {
+    if (scopedTraces.length > 0) {
       items.push({
         id: 'act_traces',
-        title: 'Conversation traces uploaded',
-        subtitle: `${traces.length} validated trace${traces.length === 1 ? '' : 's'} indexed`,
+        title: 'Conversation traces indexed',
+        subtitle: `${scopedTraces.length} validated trace${scopedTraces.length === 1 ? '' : 's'}${
+          isAllScope ? ' across projects' : ''
+        }`,
         time: 'Active',
         onClick: () => onNavigate('traces'),
       });
@@ -208,24 +338,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       items.push({
         id: 'act_regress',
         title: `${stats.regressionCount} regression${stats.regressionCount === 1 ? '' : 's'} flagged`,
-        subtitle: 'Detected in latest version comparison',
+        subtitle: isAllScope
+          ? 'Detected across latest project runs'
+          : 'Detected in latest version comparison',
         time: 'Review',
         onClick: () => onNavigate('comparisons'),
       });
+    } else if (scopedProject) {
+      items.push({
+        id: `act_proj_${scopedProject.id}`,
+        title: 'Project workspace ready',
+        subtitle: `${scopedProject.name} · ${scopedVersions.length} version${scopedVersions.length === 1 ? '' : 's'}`,
+        time: new Date(scopedProject.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        onClick: () => onNavigate('projects'),
+      });
     } else if (projects[0]) {
       items.push({
-        id: `act_proj_${projects[0].id}`,
-        title: 'Project workspace active',
-        subtitle: `${projects[0].name} · ${agentVersions.filter((v) => v.projectId === projects[0].id).length} version(s)`,
-        time: new Date(projects[0].createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        id: `act_all_proj`,
+        title: `${projects.length} active project${projects.length === 1 ? '' : 's'}`,
+        subtitle: `${scopedVersions.length} registered agent version${scopedVersions.length === 1 ? '' : 's'}`,
+        time: 'Live',
         onClick: () => onNavigate('projects'),
       });
     }
     return items.slice(0, 3);
-  }, [latestRun, traces.length, stats.regressionCount, projects, agentVersions, onInspectRun, onNavigate]);
-
-  const projectNameById = (id: string) =>
-    projects.find((p) => p.id === id)?.name ?? 'Project Workspace';
+  }, [
+    latestRun,
+    scopedTraces.length,
+    stats.regressionCount,
+    scopedProject,
+    projects,
+    scopedVersions.length,
+    isAllScope,
+    onInspectRun,
+    onNavigate,
+  ]);
 
   const hasProjects = projects.length > 0;
 
@@ -252,16 +399,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           aria-hidden="true"
         />
 
-        <div className="relative z-10 px-7 py-7 md:px-9 md:py-8 max-w-xl space-y-3.5">
+        <div className="relative z-10 px-5 py-6 sm:px-7 sm:py-7 md:px-9 md:py-8 max-w-xl space-y-3.5">
           <div className="space-y-1.5">
-            <h1 className="text-3xl md:text-[34px] font-bold tracking-tight text-white leading-tight">
+            <h1 className="text-2xl sm:text-3xl md:text-[34px] font-bold tracking-tight text-white leading-tight">
               Valence
             </h1>
-            <p className="text-[16px] md:text-[17px] font-medium text-[#E5E8EE]">
+            <p className="text-[15px] sm:text-[16px] md:text-[17px] font-medium text-[#E5E8EE]">
               Evaluate. Validate. Deploy with Confidence.
             </p>
           </div>
-          <p className="text-[13.5px] text-[#9DA5B4] leading-relaxed max-w-md">
+          <p className="text-[13px] sm:text-[13.5px] text-[#9DA5B4] leading-relaxed max-w-md">
             Structured AI agent testing, trace-to-test synthesis, isolated LLM-as-a-Judge scoring, and version regression assurance.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -295,7 +442,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>Manage Projects</span>
                 </button>
-                {evalRuns.length >= 2 && (
+                {scopedRuns.length >= 2 && (
                   <button
                     type="button"
                     onClick={() => onNavigate('comparisons')}
@@ -311,6 +458,113 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
+      {/* Dashboard Project Scope Selector Bar */}
+      {hasProjects && (
+        <section
+          aria-label="Dashboard project scope"
+          className="flex flex-wrap items-center justify-between gap-3 px-1"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 text-[13px]">
+            {isAllScope ? (
+              <>
+                <Layers className="w-4 h-4 text-[#9BA3B2] shrink-0" />
+                <span className="font-semibold text-white whitespace-nowrap">
+                  All Projects Live Overview
+                </span>
+                <span aria-hidden="true" className="text-[#565E6D]">·</span>
+                <span className="text-[#8E96A5] font-mono tabular-nums text-[12px] truncate">
+                  {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {scopedRuns.length}{' '}
+                  {scopedRuns.length === 1 ? 'run' : 'runs'}
+                </span>
+              </>
+            ) : (
+              <>
+                <FolderKanban className="w-4 h-4 text-[#9BA3B2] shrink-0" />
+                <span className="font-semibold text-white truncate max-w-[260px]">
+                  {scopedProject.name}
+                </span>
+                <span aria-hidden="true" className="text-[#565E6D]">·</span>
+                <span className="text-[#8E96A5] text-[12px] truncate">
+                  {DOMAIN_LABELS[scopedProject.domain]}
+                </span>
+                <span aria-hidden="true" className="text-[#565E6D] hidden sm:inline">·</span>
+                <span className="text-[#8E96A5] font-mono tabular-nums text-[12px] hidden sm:inline">
+                  {scopedVersions.length}v
+                </span>
+              </>
+            )}
+          </div>
+
+          {projects.length <= 4 ? (
+            <div
+              role="tablist"
+              aria-label="Filter dashboard by project"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[#14171B] border border-white/[0.07] overflow-x-auto max-w-full"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isAllScope}
+                onClick={() => onChangeScope('all')}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isAllScope
+                    ? 'bg-white/[0.11] text-white'
+                    : 'text-[#8E96A5] hover:text-white'
+                }`}
+              >
+                All Projects
+              </button>
+              {projects.map((proj) => {
+                const selected = !isAllScope && scopedProject.id === proj.id;
+                return (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => onChangeScope(proj.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 max-w-[170px] truncate cursor-pointer ${
+                      selected
+                        ? 'bg-white/[0.11] text-white'
+                        : 'text-[#8E96A5] hover:text-white'
+                    }`}
+                  >
+                    {proj.name}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onChangeScope('all')}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isAllScope
+                    ? 'bg-white/[0.11] text-white border-white/[0.14]'
+                    : 'bg-[#14171B] text-[#8E96A5] hover:text-white border-white/[0.07]'
+                }`}
+              >
+                All Projects ({projects.length})
+              </button>
+              <select
+                aria-label="Select dashboard project scope"
+                value={isAllScope ? 'all' : scopedProject.id}
+                onChange={(e) => onChangeScope(e.target.value)}
+                className="rounded-lg bg-[#14171B] border border-white/[0.08] px-3 py-1.5 text-[12.5px] text-white max-w-[220px] focus:outline-none focus:border-white/25 cursor-pointer"
+              >
+                <option value="all">All Projects (Live Portfolio)</option>
+                {projects.map((proj) => (
+                  <option key={proj.id} value={proj.id}>
+                    {proj.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* 5-KPI Row (Clean Zero State until Real Runs Execute) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3.5">
         {/* KPI 1: Overall Quality Score */}
@@ -319,18 +573,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.07] flex flex-col items-center justify-center shrink-0">
               <Trophy className="w-4 h-4 text-[#D1D5DB]" />
               <span className="text-[9.5px] font-mono text-[#9CA3AF] mt-0.5 tabular-nums">
-                {evalRuns.length >= 2
-                  ? stats.scoreDelta >= 0
-                    ? `+${stats.scoreDelta}%`
-                    : `${stats.scoreDelta}%`
-                  : '—'}
+                {isAllScope
+                  ? `${stats.projectsWithRuns}/${projects.length}`
+                  : scopedRuns.length >= 2
+                    ? stats.scoreDelta >= 0
+                      ? `+${stats.scoreDelta}%`
+                      : `${stats.scoreDelta}%`
+                    : '—'}
               </span>
             </div>
             <div className="min-w-0">
               <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
-                {latestRun ? `${stats.overallScore.toFixed(1)}%` : '—'}
+                {latestRun ? (
+                  <AnimatedNumber
+                    value={stats.overallScore}
+                    decimals={1}
+                    suffix="%"
+                    resetKey={dashboardScope}
+                  />
+                ) : (
+                  '—'
+                )}
               </div>
-              <div className="text-[11.5px] text-[#8E96A5] truncate">Overall Quality Score</div>
+              <div className="text-[11.5px] text-[#8E96A5] truncate">
+                {isAllScope ? 'Avg Quality Score' : 'Overall Quality Score'}
+              </div>
             </div>
           </div>
           {sparkData.length >= 2 && (
@@ -350,12 +617,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.07] flex flex-col items-center justify-center shrink-0">
               <Play className="w-3.5 h-3.5 text-[#D1D5DB]" />
               <span className="text-[9.5px] font-mono text-[#9CA3AF] mt-0.5 tabular-nums">
-                {agentVersions.length}v
+                {scopedVersions.length}v
               </span>
             </div>
             <div className="min-w-0">
               <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
-                {stats.totalRuns}
+                <AnimatedNumber value={stats.totalRuns} resetKey={dashboardScope} />
               </div>
               <div className="text-[11.5px] text-[#8E96A5] truncate">Total Runs</div>
             </div>
@@ -377,12 +644,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.07] flex flex-col items-center justify-center shrink-0">
               <Layers className="w-4 h-4 text-[#D1D5DB]" />
               <span className="text-[9.5px] font-mono text-[#9CA3AF] mt-0.5 tabular-nums">
-                {traces.length}t
+                {scopedTraces.length}t
               </span>
             </div>
             <div className="min-w-0">
               <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
-                {stats.totalTests}
+                <AnimatedNumber value={stats.totalTests} resetKey={dashboardScope} />
               </div>
               <div className="text-[11.5px] text-[#8E96A5] truncate">Test Cases</div>
             </div>
@@ -404,12 +671,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="w-10 h-10 rounded-lg bg-emerald-500/[0.09] border border-emerald-500/20 flex flex-col items-center justify-center shrink-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
               <span className="text-[9.5px] font-mono text-emerald-400 mt-0.5 tabular-nums">
-                {latestRun ? `${latestRun.passRate.toFixed(0)}%` : '0%'}
+                {isAllScope
+                  ? `${stats.aggregatePassRate}%`
+                  : latestRun
+                    ? `${latestRun.passRate.toFixed(0)}%`
+                    : '0%'}
               </span>
             </div>
             <div className="min-w-0">
               <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
-                {stats.totalPassed}
+                <AnimatedNumber value={stats.totalPassed} resetKey={dashboardScope} />
               </div>
               <div className="text-[11.5px] text-[#8E96A5] truncate">Passed Checks</div>
             </div>
@@ -436,7 +707,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[21px] font-bold text-white leading-tight font-mono tabular-nums">
-                {stats.totalFailed}
+                <AnimatedNumber value={stats.totalFailed} resetKey={dashboardScope} />
               </div>
               <div className="text-[11.5px] text-[#8E96A5] truncate">Failed Checks</div>
             </div>
@@ -474,7 +745,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           {trendData.length === 0 ? (
             <div className="h-[210px] flex flex-col items-center justify-center text-center px-4">
-              <div className="text-[13.5px] font-medium text-[#D1D5DB]">No performance trend yet</div>
+              <div className="text-[13.5px] font-medium text-[#D1D5DB]">
+                {scopedProject
+                  ? `No performance trend for ${scopedProject.name}`
+                  : 'No performance trend yet'}
+              </div>
               <p className="text-[12px] text-[#7E8696] mt-1 max-w-xs">
                 Run evaluations across your agent versions to chart pass rate and quality scores over time.
               </p>
@@ -508,6 +783,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       fontSize: '12px',
                       color: '#F5F7FA',
                     }}
+                    labelFormatter={(_, payload) =>
+                      payload?.[0]?.payload?.fullLabel ?? ''
+                    }
                     formatter={(value) => [`${Number(value ?? 0).toFixed(1)}%`]}
                   />
                   <Line
@@ -539,7 +817,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[15px] font-semibold text-white">Category Breakdown</h2>
             <span className="text-[11.5px] text-[#7E8696] font-mono">
-              {latestRun?.agentVersionTag ?? '—'}
+              {isAllScope
+                ? stats.projectsWithRuns > 0
+                  ? `${stats.projectsWithRuns} active`
+                  : '—'
+                : latestRun?.agentVersionTag ?? '—'}
             </span>
           </div>
           {categoryBreakdown.length === 0 ? (
@@ -550,7 +832,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="flex items-center gap-4 flex-1">
+            <div className="flex flex-col sm:flex-row items-center gap-4 flex-1">
               <div className="relative w-[156px] h-[156px] shrink-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
@@ -580,13 +862,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                   <span className="text-[20px] font-bold text-white font-mono tabular-nums">
-                    {stats.overallScore.toFixed(1)}%
+                    <AnimatedNumber
+                      value={stats.overallScore}
+                      decimals={1}
+                      suffix="%"
+                      resetKey={dashboardScope}
+                    />
                   </span>
-                  <span className="text-[11px] text-[#8E96A5]">Overall</span>
+                  <span className="text-[11px] text-[#8E96A5]">
+                    {isAllScope ? 'Portfolio' : 'Overall'}
+                  </span>
                 </div>
               </div>
 
-              <div className="flex-1 space-y-2.5 min-w-0">
+              <div className="w-full sm:flex-1 space-y-2.5 min-w-0">
                 {categoryBreakdown.map((cat, idx) => (
                   <div key={cat.category} className="flex items-center justify-between text-[12.5px] gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -682,10 +971,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {sortedRuns.length === 0 ? (
             <div className="py-10 text-center space-y-3">
               <div className="text-[13.5px] font-medium text-[#D1D5DB]">
-                No evaluation runs recorded yet
+                {scopedProject
+                  ? `No evaluation runs recorded for "${scopedProject.name}" yet`
+                  : 'No evaluation runs recorded yet'}
               </div>
               <p className="text-[12.5px] text-[#7E8696] max-w-md mx-auto">
-                Once you create a project, add test cases, and execute a suite in the Scenario Runner, every run appears here.
+                {scopedProject
+                  ? `Add test cases for ${scopedProject.name} and execute a suite in the Scenario Runner to see results here.`
+                  : 'Once you create a project, add test cases, and execute a suite in the Scenario Runner, every run appears here.'}
               </p>
               <button
                 type="button"
@@ -710,12 +1003,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05] text-[13px]">
-                  {sortedRuns.slice(0, 5).map((run) => {
+                  {sortedRuns.slice(0, 6).map((run) => {
                     const passedRun = run.failedCount === 0 && run.errorCount === 0;
                     return (
                       <tr
                         key={run.id}
-                        onClick={() => onInspectRun(run.id)}
+                        onClick={() => onInspectRun(run.id, run.projectId)}
                         className="hover:bg-white/[0.03] transition-colors cursor-pointer"
                       >
                         <td className="py-3 pr-4">
@@ -776,7 +1069,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {evalResults.length === 0 ? (
+          {scopedResults.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-6 text-[#8E96A5]">
               <div className="text-[13px] text-[#D1D5DB] font-medium">No issues detected</div>
               <p className="text-[12px] text-[#7E8696] mt-1 max-w-[220px]">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,17 +9,20 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
-import { runEvalCaseApi } from '../lib/api';
+import { RateLimitError, runEvalCaseApi } from '../lib/api';
 import {
   CATEGORY_LABELS,
+  DOMAIN_LABELS,
   type AgentVersion,
   type EvalResult,
   type EvalRun,
   type ExecutionMethod,
+  type Project,
   type TestCase,
 } from '../types/assurance';
 
 interface ScenarioRunnerViewProps {
+  activeProject: Project | undefined;
   activeProjectId: string;
   ownerId: string;
   agentVersions: AgentVersion[];
@@ -29,9 +32,11 @@ interface ScenarioRunnerViewProps {
   defaultExecutionMode: ExecutionMethod;
   onRunCompleted: (run: EvalRun, results: EvalResult[]) => void;
   onInspectResult: (result: EvalResult) => void;
+  onRunningChange?: (running: boolean) => void;
 }
 
 export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
+  activeProject,
   activeProjectId,
   ownerId,
   agentVersions,
@@ -41,9 +46,12 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
   defaultExecutionMode,
   onRunCompleted,
   onInspectResult,
+  onRunningChange,
 }) => {
-  const projectVersions = agentVersions.filter((v) => v.projectId === activeProjectId);
-  const availableVersions = projectVersions.length > 0 ? projectVersions : agentVersions;
+  const availableVersions = useMemo(
+    () => agentVersions.filter((v) => v.projectId === activeProjectId),
+    [agentVersions, activeProjectId]
+  );
 
   const [selectedVersionId, setSelectedVersionId] = useState<string>(
     initialVersionId && availableVersions.some((v) => v.id === initialVersionId)
@@ -59,6 +67,20 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
   const [liveResults, setLiveResults] = useState<EvalResult[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialVersionId && availableVersions.some((v) => v.id === initialVersionId)) {
+      setSelectedVersionId(initialVersionId);
+    } else if (!availableVersions.some((v) => v.id === selectedVersionId)) {
+      setSelectedVersionId(availableVersions[0]?.id ?? '');
+    }
+  }, [availableVersions, initialVersionId, selectedVersionId]);
+
+  useEffect(() => {
+    return () => {
+      onRunningChange?.(false);
+    };
+  }, [onRunningChange]);
 
   const selectedVersion =
     availableVersions.find((v) => v.id === selectedVersionId) ?? availableVersions[0];
@@ -85,12 +107,14 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
   const handleStartRun = async () => {
     if (!selectedVersion || selectedCases.length === 0 || isRunning) return;
     setIsRunning(true);
+    onRunningChange?.(true);
     setLiveResults([]);
     setCurrentCaseIndex(0);
     setFallbackNotice(null);
 
-    const runId = `run_${Date.now().toString(36)}`;
-    setActiveRunId(runId);
+    try {
+      const runId = `run_${Date.now().toString(36)}`;
+      setActiveRunId(runId);
     const collected: EvalResult[] = [];
     let sawLive = false;
     let sawFallback = false;
@@ -115,6 +139,12 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
         }
         setLiveResults([...collected]);
       } catch (err) {
+        if (err instanceof RateLimitError) {
+          setFallbackNotice(
+            `Evaluation paused because you reached the request rate limit. Please wait ${err.retryAfterSeconds}s before running additional scenarios.`
+          );
+          break;
+        }
         // Never convert an execution error into a passing verdict
         const errResult: EvalResult = {
           id: `res_err_${Date.now().toString(36)}_${i}`,
@@ -141,8 +171,8 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
               safety: 0,
               contextAwareness: 0,
             },
-            explanation: `Execution error prevented evaluation: ${err instanceof Error ? err.message : 'Unknown error'}`,
-            issues: ['Execution Error: server evaluation failed.'],
+            explanation: `Execution error prevented evaluation: ${err instanceof Error ? err.message : 'Unable to evaluate this case right now.'}`,
+            issues: ['Execution Error: evaluation request could not be completed.'],
             evidence: [],
             method: 'deterministic_fallback',
             rubricVersion: 'valence-rubric-v1.4',
@@ -158,6 +188,10 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
         collected.push(errResult);
         setLiveResults([...collected]);
       }
+    }
+
+    if (collected.length === 0) {
+      return;
     }
 
     const passedCount = collected.filter((r) => r.finalVerdict === 'passed').length;
@@ -188,9 +222,9 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
               ? 'Functional Suite'
               : 'Full Approved Suite'
         }`,
-      testCaseIds: selectedCases.map((c) => c.id),
+      testCaseIds: collected.map((c) => c.testCaseId),
       executionMode: sawLive && !sawFallback ? 'live_gemini' : sawLive ? 'live_gemini' : 'deterministic_fallback',
-      status: errorCount > 0 ? 'partial_error' : 'completed',
+      status: errorCount > 0 || collected.length < selectedCases.length ? 'partial_error' : 'completed',
       overallScore,
       passRate,
       passedCount,
@@ -201,8 +235,11 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    onRunCompleted(finalizedRun, collected);
-    setIsRunning(false);
+      onRunCompleted(finalizedRun, collected);
+    } finally {
+      setIsRunning(false);
+      onRunningChange?.(false);
+    }
   };
 
   if (availableVersions.length === 0 || testCases.length === 0) {
@@ -213,6 +250,15 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
           <p className="text-[13.5px] text-[#8E96A5] mt-1">
             Execute approved golden and adversarial scenarios against an agent version using deterministic contract checks and an isolated LLM-as-a-Judge.
           </p>
+          {activeProject && (
+            <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+              <span>Active project</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+            </div>
+          )}
         </div>
         <div className="surface-panel rounded-2xl p-12 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-white/[0.06] border border-white/[0.10] flex items-center justify-center mx-auto">
@@ -221,12 +267,14 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
           <h2 className="text-[16px] font-semibold text-white">
             {availableVersions.length === 0
               ? 'Register an agent version first'
-              : 'Add test cases before running evaluations'}
+              : activeProject
+                ? `Add test cases to "${activeProject.name}" before running`
+                : 'Add test cases before running evaluations'}
           </h2>
           <p className="text-[13px] text-[#8E96A5] max-w-md mx-auto">
             {availableVersions.length === 0
               ? 'Create a project in Projects to register your first versioned agent prompt before executing evaluations.'
-              : 'Create test cases manually in Test Cases or synthesize them from uploaded JSON traces in Trace Explorer.'}
+              : 'Create test cases manually in Test Cases or synthesize them from uploaded JSON traces in Trace Explorer for this project.'}
           </p>
         </div>
       </div>
@@ -240,10 +288,19 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
         <p className="text-[13.5px] text-[#8E96A5] mt-1">
           Execute approved golden and adversarial scenarios against an agent version using deterministic contract checks and an isolated LLM-as-a-Judge.
         </p>
+        {activeProject && (
+          <div className="text-[12px] text-[#7E8696] mt-1.5 flex items-center gap-2">
+            <span>Active project</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-[#D1D5DB] font-medium">{activeProject.name}</span>
+            <span aria-hidden="true">·</span>
+            <span>{DOMAIN_LABELS[activeProject.domain]}</span>
+          </div>
+        )}
       </div>
 
       {/* Configuration Workbench */}
-      <div className="surface-panel rounded-xl p-6 space-y-5">
+      <div className="surface-panel rounded-xl p-4 sm:p-6 space-y-5">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Target Agent Version</label>
@@ -284,7 +341,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
               className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white"
             >
               <option value="live_gemini">
-                Live Gemini API + Auto Fallback {geminiConfigured ? '(Active)' : '(Fallback Ready)'}
+                Live AI Engine + Auto Fallback {geminiConfigured ? '(Active)' : '(Fallback Ready)'}
               </option>
               <option value="deterministic_fallback">Deterministic Engine (Instant)</option>
             </select>
@@ -304,21 +361,21 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/[0.06]">
-          <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-[#8E96A5]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px] text-[#8E96A5]">
             <span className="inline-flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[#D1D5DB]" />
               <span>
                 <strong className="text-white font-mono">{selectedCases.length}</strong> scenarios queued
               </span>
             </span>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="w-3.5 h-3.5 text-[#D1D5DB]" />
               <span>
                 Judge:{' '}
                 <strong className="text-white">
                   {executionMode === 'live_gemini'
-                    ? 'Isolated Gemini 4 Hydrogen + Rules'
+                    ? 'Isolated AI Judge + Rules'
                     : 'Deterministic Rubric + Rules'}
                 </strong>
               </span>
@@ -329,7 +386,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
             type="button"
             disabled={isRunning || selectedCases.length === 0}
             onClick={handleStartRun}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-50 text-[13.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-50 text-[13.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isRunning ? (
               <>
@@ -468,7 +525,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
                         )}
                       </td>
                       <td className="py-3 px-4 text-[11.5px] font-mono text-[#8E96A5] whitespace-nowrap">
-                        {r.judgeMethod === 'live_gemini' ? 'Live Gemini' : 'Deterministic'}
+                        {r.judgeMethod === 'live_gemini' ? 'Live AI' : 'Deterministic'}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-[12px] text-[#8E96A5] whitespace-nowrap">
                         {r.durationMs} ms

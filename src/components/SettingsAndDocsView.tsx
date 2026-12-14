@@ -57,13 +57,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px]">
               <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
                 <Cloud className="w-3.5 h-3.5" />
-                Firestore Cloud Sync Active
+                Cloud Workspace Sync Active
               </span>
               <span className="text-[#5E6675]" aria-hidden="true">·</span>
               <span className="text-[#C8CFD9]">
                 {isGoogleAccount
-                  ? 'Sign-in method: Google Authentication Only'
-                  : 'Sign-in method: Email & Password (OTP Verified)'}
+                  ? 'Sign-in method: Google Account'
+                  : 'Sign-in method: Email & Password (Verified)'}
               </span>
             </div>
           </div>
@@ -97,15 +97,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="text-[13px] text-[#9BA3B2]">
-          Server Gemini API status:{' '}
+          AI Evaluation Engine:{' '}
           <span
             className={
-              geminiConfigured ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'
+              geminiConfigured ? 'text-emerald-400 font-medium' : 'text-[#C8CFD9] font-medium'
             }
           >
             {geminiConfigured
-              ? 'Connected (gemini-4-hydrogen server-side)'
-              : 'Not detected — automatic deterministic fallback active'}
+              ? 'Online (Live AI Judge Ready)'
+              : 'Standard Deterministic Mode Active'}
           </span>
         </div>
 
@@ -120,10 +120,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }`}
           >
             <div className="text-[13.5px] font-semibold text-white">
-              Live Gemini API + Auto Fallback
+              Live AI Evaluation + Auto Fallback
             </div>
             <p className="text-[12px] text-[#8E96A5] mt-1">
-              Runs your agent configuration and isolated LLM-as-a-Judge on Gemini 4 Hydrogen, seamlessly falling back with explicit disclosure if unavailable.
+              Runs your agent configuration and isolated LLM-as-a-Judge with live model scoring, falling back seamlessly to deterministic rules when needed.
             </p>
           </button>
 
