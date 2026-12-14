@@ -19,6 +19,19 @@ export type FinalVerdict = 'passed' | 'failed' | 'inconclusive' | 'execution_err
 export type BehaviorProfile = 'strict_v1' | 'expanded_v2' | 'custom';
 export type AuthProviderType = 'google' | 'password';
 
+export type CollaboratorRole = 'editor' | 'viewer';
+export type ProjectRole = 'owner' | CollaboratorRole;
+
+export type ActivityActionType = 'create' | 'update' | 'delete' | 'revert' | 'access';
+export type ActivityEntityType =
+  | 'project'
+  | 'agent_version'
+  | 'trace'
+  | 'test_case'
+  | 'eval_run'
+  | 'report'
+  | 'member';
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -33,17 +46,53 @@ export interface UserProfile {
 export interface Project {
   id: string;
   ownerId: string;
+  ownerEmail?: string;
+  ownerName?: string;
   name: string;
   description: string;
   domain: DomainType;
+  memberEmails?: string[];
+  memberRoles?: Record<string, CollaboratorRole>;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ProjectActivity {
+  id: string;
+  projectId: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: ProjectRole;
+  actionType: ActivityActionType;
+  entityType: ActivityEntityType;
+  entityId: string;
+  summary: string;
+  revertible: boolean;
+  reverted: boolean;
+  revertedByUid?: string;
+  revertedByName?: string;
+  revertedAt?: string;
+  beforeSnapshot?: Record<string, unknown> | null;
+  afterSnapshot?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface ProjectPresence {
+  uid: string;
+  projectId: string;
+  displayName: string;
+  email: string;
+  role: ProjectRole;
+  activeSection: NavSection;
+  lastSeenAt: string;
 }
 
 export interface AgentVersion {
   id: string;
   projectId: string;
   ownerId: string;
+  memberEmails?: string[];
   agentName: string;
   versionTag: string;
   modelName: string;
@@ -72,6 +121,7 @@ export interface Trace {
   id: string;
   projectId: string;
   ownerId: string;
+  memberEmails?: string[];
   title: string;
   domain: TraceDomain;
   sourceFile: string;
@@ -93,6 +143,7 @@ export interface TestCase {
   id: string;
   projectId: string;
   ownerId: string;
+  memberEmails?: string[];
   sourceTraceId?: string;
   name: string;
   description: string;
@@ -141,6 +192,7 @@ export interface EvalRun {
   id: string;
   projectId: string;
   ownerId: string;
+  memberEmails?: string[];
   agentVersionId: string;
   agentVersionTag: string;
   runLabel: string;
@@ -162,6 +214,7 @@ export interface EvalResult {
   runId: string;
   projectId: string;
   ownerId: string;
+  memberEmails?: string[];
   testCaseId: string;
   testCaseName: string;
   category: TestCategory;
@@ -233,6 +286,7 @@ export interface SavedReport {
   id: string;
   projectId: string;
   ownerId: string;
+  memberEmails?: string[];
   title: string;
   targetRunId: string;
   baselineRunId?: string;
@@ -253,6 +307,19 @@ export type NavSection =
   | 'settings'
   | 'docs';
 
+export const SECTION_LABELS: Record<NavSection, string> = {
+  dashboard: 'Dashboard',
+  projects: 'Projects',
+  traces: 'Trace Explorer',
+  test_cases: 'Test Cases',
+  runner: 'Run Evaluations',
+  results: 'Results',
+  comparisons: 'Comparisons',
+  reports: 'Reports',
+  settings: 'Settings',
+  docs: 'Help & Docs',
+};
+
 export const CATEGORY_LABELS: Record<TestCategory, string> = {
   functional_correctness: 'Correctness',
   instruction_following: 'Instruction',
@@ -271,3 +338,18 @@ export const DOMAIN_LABELS: Record<TraceDomain | DomainType, string> = {
   adversarial: 'Adversarial',
   general: 'General',
 };
+
+export function getUserProjectRole(
+  project: Project | undefined,
+  uid: string,
+  email: string
+): ProjectRole | null {
+  if (!project || !uid) return null;
+  if (project.ownerId === uid) return 'owner';
+  const emailLower = email.trim().toLowerCase();
+  if (!emailLower) return null;
+  const members = project.memberEmails ?? [];
+  if (!members.includes(emailLower)) return null;
+  const role = project.memberRoles?.[emailLower];
+  return role === 'editor' ? 'editor' : 'viewer';
+}

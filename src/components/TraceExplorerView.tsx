@@ -24,6 +24,7 @@ interface TraceExplorerViewProps {
   activeProject: Project | undefined;
   activeProjectId: string;
   ownerId: string;
+  canEdit?: boolean;
   generatingTests: boolean;
   onImportTraces: (traces: Trace[]) => void;
   onGenerateTests: (traces: Trace[]) => Promise<void>;
@@ -35,6 +36,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
   activeProject,
   activeProjectId,
   ownerId,
+  canEdit = true,
   generatingTests,
   onImportTraces,
   onGenerateTests,
@@ -199,17 +201,20 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <button
             type="button"
+            disabled={!canEdit}
+            title={canEdit ? 'Upload JSON traces' : 'View-only access: Editors or the Owner can upload traces'}
             onClick={() => setShowUploadPanel((v) => !v)}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] border border-white/[0.12] text-[13px] font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] border border-white/[0.12] disabled:opacity-40 disabled:cursor-not-allowed text-[13px] font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Upload JSON Traces</span>
           </button>
           <button
             type="button"
-            disabled={generatingTests || (checkedIds.size === 0 && !activeTrace)}
+            disabled={!canEdit || generatingTests || (checkedIds.size === 0 && !activeTrace)}
+            title={canEdit ? 'Generate draft test cases' : 'View-only access: Editors or the Owner can synthesize tests'}
             onClick={handleGenerateSelected}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>
@@ -380,8 +385,9 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
           </div>
           <button
             type="button"
+            disabled={!canEdit}
             onClick={() => setShowUploadPanel(true)}
-            className="btn-luxury inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-[13px] font-semibold cursor-pointer"
+            className="btn-luxury inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-[13px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <Upload className="w-4 h-4" />
             <span>Upload JSON Traces</span>
@@ -478,9 +484,9 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={generatingTests}
+                    disabled={!canEdit || generatingTests}
                     onClick={() => onGenerateTests([activeTrace])}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] disabled:opacity-40 disabled:cursor-not-allowed text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Synthesize Test Case</span>

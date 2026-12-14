@@ -28,6 +28,7 @@ interface ReportsViewProps {
   user: User;
   project: Project | undefined;
   ownerId: string;
+  canEdit?: boolean;
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
   savedReports: SavedReport[];
@@ -39,6 +40,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   user,
   project,
   ownerId,
+  canEdit = true,
   evalRuns,
   evalResults,
   savedReports,
@@ -249,8 +251,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
+            disabled={!canEdit}
+            title={
+              canEdit
+                ? 'Save report snapshot to project history'
+                : 'View-only access: Editors or the Owner can save report snapshots'
+            }
             onClick={handleSaveSnapshot}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[12.5px] text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] disabled:opacity-40 disabled:cursor-not-allowed text-[12.5px] text-white cursor-pointer"
           >
             <BookmarkCheck className="w-3.5 h-3.5" />
             <span>Save Snapshot</span>

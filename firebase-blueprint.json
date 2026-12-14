@@ -18,18 +18,63 @@
     },
     "Project": {
       "title": "Project",
-      "description": "An evaluation project grouping AI agent versions, traces, test cases, runs, and assurance reports.",
+      "description": "A collaborative evaluation project with owner-governed email roles grouping AI agent versions, traces, test cases, runs, and assurance reports.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 254 },
+        "ownerName": { "type": "string", "maxLength": 120 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 600 },
         "domain": { "type": "string", "enum": ["customer_support", "sales", "booking", "general"] },
+        "memberEmails": { "type": "array", "description": "Bounded list of up to 25 lowercase invited collaborator emails" },
+        "memberRoles": { "type": "object", "description": "Map of lowercase collaborator email to editor or viewer role" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "name", "description", "domain", "createdAt", "updatedAt"]
+    },
+    "ProjectActivity": {
+      "title": "ProjectActivity",
+      "description": "Shared chronological audit entry for a project change, storing native rollback snapshots for the latest 3 reversible changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "actorRole": { "type": "string", "enum": ["owner", "editor", "viewer"] },
+        "actionType": { "type": "string", "enum": ["create", "update", "delete", "revert", "access"] },
+        "entityType": { "type": "string", "enum": ["project", "agent_version", "trace", "test_case", "eval_run", "report", "member"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "revertible": { "type": "boolean" },
+        "reverted": { "type": "boolean" },
+        "revertedByUid": { "type": "string", "maxLength": 128 },
+        "revertedByName": { "type": "string", "maxLength": 120 },
+        "revertedAt": { "type": "string", "format": "date-time" },
+        "beforeSnapshot": { "type": "object" },
+        "afterSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "actorUid", "actorName", "actorEmail", "actorRole", "actionType", "entityType", "entityId", "summary", "revertible", "reverted", "createdAt"]
+    },
+    "ProjectPresence": {
+      "title": "ProjectPresence",
+      "description": "Lightweight ephemeral collaborator presence heartbeat tracking who is currently viewing which tab in a shared project.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "editor", "viewer"] },
+        "activeSection": { "type": "string", "enum": ["dashboard", "projects", "traces", "test_cases", "runner", "results", "comparisons", "reports", "settings", "docs"] },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "projectId", "displayName", "email", "role", "activeSection", "lastSeenAt"]
     },
     "AgentVersion": {
       "title": "AgentVersion",
@@ -39,6 +84,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmails": { "type": "array", "description": "Synced collaborator emails from parent project (max 25)" },
         "agentName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "versionTag": { "type": "string", "minLength": 1, "maxLength": 40 },
         "modelName": { "type": "string", "minLength": 1, "maxLength": 80 },
@@ -59,6 +105,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmails": { "type": "array", "description": "Synced collaborator emails from parent project (max 25)" },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "domain": { "type": "string", "enum": ["customer_support", "sales", "booking", "adversarial"] },
         "sourceFile": { "type": "string", "maxLength": 160 },
@@ -76,6 +123,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmails": { "type": "array", "description": "Synced collaborator emails from parent project (max 25)" },
         "sourceTraceId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 160 },
         "description": { "type": "string", "maxLength": 600 },
@@ -102,6 +150,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmails": { "type": "array", "description": "Synced collaborator emails from parent project (max 25)" },
         "agentVersionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "agentVersionTag": { "type": "string", "minLength": 1, "maxLength": 40 },
         "runLabel": { "type": "string", "minLength": 1, "maxLength": 140 },
@@ -128,6 +177,7 @@
         "runId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmails": { "type": "array", "description": "Synced collaborator emails from parent project (max 25)" },
         "testCaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "testCaseName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "category": { "type": "string", "maxLength": 60 },
@@ -155,6 +205,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmails": { "type": "array", "description": "Synced collaborator emails from parent project (max 25)" },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "targetRunId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "baselineRunId": { "type": "string", "maxLength": 128 },
@@ -172,23 +223,31 @@
     },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },
-      "description": "User-owned evaluation projects."
+      "description": "Collaborative evaluation projects owned by one user with owner-controlled collaborator emails and Editor/Viewer roles."
+    },
+    "/projects/{projectId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ProjectActivity" },
+      "description": "Chronological project activity timeline with native rollback snapshots retained for the latest 3 reversible changes."
+    },
+    "/projects/{projectId}/presence/{userId}": {
+      "schema": { "$ref": "#/entities/ProjectPresence" },
+      "description": "Ephemeral live teammate presence records showing online collaborators and their current active view."
     },
     "/agentVersions/{versionId}": {
       "schema": { "$ref": "#/entities/AgentVersion" },
-      "description": "Versioned AI agent configurations scoped to a project and owner."
+      "description": "Versioned AI agent configurations scoped to a project and accessible to project collaborators."
     },
     "/traces/{traceId}": {
       "schema": { "$ref": "#/entities/Trace" },
-      "description": "Imported historical conversation traces scoped to a project and owner."
+      "description": "Imported historical conversation traces scoped to a project and accessible to project collaborators."
     },
     "/testCases/{testCaseId}": {
       "schema": { "$ref": "#/entities/TestCase" },
-      "description": "Curated golden and adversarial test cases scoped to a project and owner."
+      "description": "Curated golden and adversarial test cases scoped to a project and accessible to project collaborators."
     },
     "/evalRuns/{runId}": {
       "schema": { "$ref": "#/entities/EvalRun" },
-      "description": "Immutable evaluation run summaries scoped to a project and owner."
+      "description": "Evaluation run summaries scoped to a project and accessible to project collaborators."
     },
     "/evalResults/{resultId}": {
       "schema": { "$ref": "#/entities/EvalResult" },
@@ -196,7 +255,7 @@
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },
-      "description": "Exported and saved assurance reports scoped to a project and owner."
+      "description": "Exported and saved assurance reports scoped to a project and accessible to project collaborators."
     }
   }
 }

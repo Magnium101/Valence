@@ -25,6 +25,7 @@ interface ScenarioRunnerViewProps {
   activeProject: Project | undefined;
   activeProjectId: string;
   ownerId: string;
+  canEdit?: boolean;
   agentVersions: AgentVersion[];
   testCases: TestCase[];
   initialVersionId?: string;
@@ -39,6 +40,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
   activeProject,
   activeProjectId,
   ownerId,
+  canEdit = true,
   agentVersions,
   testCases,
   initialVersionId,
@@ -406,9 +408,14 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
 
           <button
             type="button"
-            disabled={isRunning || selectedCases.length === 0}
+            disabled={!canEdit || isRunning || selectedCases.length === 0}
+            title={
+              canEdit
+                ? 'Run selected evaluation scenarios'
+                : 'View-only access: Editors or the Owner can launch evaluation runs'
+            }
             onClick={handleStartRun}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-50 text-[13.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed text-[13.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isRunning ? (
               <>

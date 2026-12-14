@@ -25,6 +25,12 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function userEmailLower() {
+      return request.auth != null && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
     // Account is verified via Google Auth email_verified OR registration OTP profile record
     function isVerifiedAccount() {
       return isSignedIn() && (
@@ -40,15 +46,72 @@ service cloud.firestore {
       return isVerifiedAccount() && data.ownerId == request.auth.uid;
     }
 
-    function ownsProjectAfter(projectId) {
+    function isProjectMemberData(pData) {
+      return pData.ownerId == request.auth.uid || (
+        'memberEmails' in pData &&
+        pData.memberEmails is list &&
+        userEmailLower() != '' &&
+        userEmailLower() in pData.memberEmails
+      );
+    }
+
+    function isProjectEditorData(pData) {
+      return pData.ownerId == request.auth.uid || (
+        'memberEmails' in pData &&
+        pData.memberEmails is list &&
+        userEmailLower() != '' &&
+        userEmailLower() in pData.memberEmails &&
+        'memberRoles' in pData &&
+        pData.memberRoles is map &&
+        userEmailLower() in pData.memberRoles &&
+        pData.memberRoles[userEmailLower()] == 'editor'
+      );
+    }
+
+    function isProjectOwner(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId)) &&
+        get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isProjectMember(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId)) &&
+        isProjectMemberData(get(/databases/$(database)/documents/projects/$(projectId)).data);
+    }
+
+    function canEditProject(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId)) &&
+        isProjectEditorData(get(/databases/$(database)/documents/projects/$(projectId)).data);
+    }
+
+    function canEditProjectAfter(projectId) {
       return existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
-        getAfter(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        isProjectEditorData(getAfter(/databases/$(database)/documents/projects/$(projectId)).data);
+    }
+
+    function matchesProjectOwnerAfter(projectId, ownerIdVal) {
+      return existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
+        getAfter(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == ownerIdVal;
+    }
+
+    function isReadableByDocAccess(data) {
+      return data.ownerId == request.auth.uid || (
+        'memberEmails' in data &&
+        data.memberEmails is list &&
+        userEmailLower() != '' &&
+        userEmailLower() in data.memberEmails
+      );
     }
 
     function isValidStringList(listVal, maxLen) {
       return listVal is list &&
         listVal.size() <= maxLen &&
         (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 160));
+    }
+
+    function isValidEmailList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 25 &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 5 && listVal[0].size() <= 254));
     }
 
     // --- Validation Blueprints ---
@@ -68,24 +131,63 @@ service cloud.firestore {
 
     function isValidProject(data) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'description', 'domain', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'ownerId', 'name', 'description', 'domain', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'ownerEmail', 'ownerName', 'name', 'description', 'domain', 'memberEmails', 'memberRoles', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 254)) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.description is string && data.description.size() <= 600 &&
         data.domain is string && data.domain in ['customer_support', 'sales', 'booking', 'general'] &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
+        (!('memberRoles' in data) || (data.memberRoles is map && data.memberRoles.size() <= 25)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidProjectActivity(data) {
+      return data.keys().hasAll(['id', 'projectId', 'actorUid', 'actorName', 'actorEmail', 'actorRole', 'actionType', 'entityType', 'entityId', 'summary', 'revertible', 'reverted', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'actorUid', 'actorName', 'actorEmail', 'actorRole', 'actionType', 'entityType', 'entityId', 'summary', 'revertible', 'reverted', 'revertedByUid', 'revertedByName', 'revertedAt', 'beforeSnapshot', 'afterSnapshot', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.actorEmail is string && data.actorEmail.size() <= 254 &&
+        data.actorRole is string && data.actorRole in ['owner', 'editor', 'viewer'] &&
+        data.actionType is string && data.actionType in ['create', 'update', 'delete', 'revert', 'access'] &&
+        data.entityType is string && data.entityType in ['project', 'agent_version', 'trace', 'test_case', 'eval_run', 'report', 'member'] &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+        data.revertible is bool &&
+        data.reverted is bool &&
+        (!('revertedByUid' in data) || isValidId(data.revertedByUid)) &&
+        (!('revertedByName' in data) || (data.revertedByName is string && data.revertedByName.size() >= 1 && data.revertedByName.size() <= 120)) &&
+        (!('revertedAt' in data) || data.revertedAt is timestamp) &&
+        (!('beforeSnapshot' in data) || data.beforeSnapshot == null || data.beforeSnapshot is map) &&
+        (!('afterSnapshot' in data) || data.afterSnapshot == null || data.afterSnapshot is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProjectPresence(data) {
+      return data.keys().hasAll(['uid', 'projectId', 'displayName', 'email', 'role', 'activeSection', 'lastSeenAt']) &&
+        data.keys().hasOnly(['uid', 'projectId', 'displayName', 'email', 'role', 'activeSection', 'lastSeenAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.projectId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 254 &&
+        data.role is string && data.role in ['owner', 'editor', 'viewer'] &&
+        data.activeSection is string && data.activeSection in ['dashboard', 'projects', 'traces', 'test_cases', 'runner', 'results', 'comparisons', 'reports', 'settings', 'docs'] &&
+        data.lastSeenAt is timestamp;
+    }
+
     function isValidAgentVersion(data) {
       return data.keys().hasAll(['id', 'projectId', 'ownerId', 'agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'memberEmails', 'agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
         data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 120 &&
         data.versionTag is string && data.versionTag.size() >= 1 && data.versionTag.size() <= 40 &&
         data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 80 &&
@@ -99,11 +201,11 @@ service cloud.firestore {
 
     function isValidTrace(data) {
       return data.keys().hasAll(['id', 'projectId', 'ownerId', 'title', 'domain', 'sourceFile', 'messages', 'tags', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'title', 'domain', 'sourceFile', 'messages', 'tags', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'memberEmails', 'title', 'domain', 'sourceFile', 'messages', 'tags', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.domain is string && data.domain in ['customer_support', 'sales', 'booking', 'adversarial'] &&
         data.sourceFile is string && data.sourceFile.size() <= 160 &&
@@ -114,11 +216,11 @@ service cloud.firestore {
 
     function isValidTestCase(data) {
       return data.keys().hasAll(['id', 'projectId', 'ownerId', 'name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'sourceTraceId', 'name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'memberEmails', 'sourceTraceId', 'name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
         (!('sourceTraceId' in data) || (data.sourceTraceId is string && data.sourceTraceId.size() <= 128)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.description is string && data.description.size() <= 600 &&
@@ -138,11 +240,11 @@ service cloud.firestore {
 
     function isValidEvalRun(data) {
       return data.keys().hasAll(['id', 'projectId', 'ownerId', 'agentVersionId', 'agentVersionTag', 'runLabel', 'testCaseIds', 'executionMode', 'status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'agentVersionId', 'agentVersionTag', 'runLabel', 'testCaseIds', 'executionMode', 'status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'memberEmails', 'agentVersionId', 'agentVersionTag', 'runLabel', 'testCaseIds', 'executionMode', 'status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
         isValidId(data.agentVersionId) &&
         data.agentVersionTag is string && data.agentVersionTag.size() >= 1 && data.agentVersionTag.size() <= 40 &&
         data.runLabel is string && data.runLabel.size() >= 1 && data.runLabel.size() <= 140 &&
@@ -161,12 +263,12 @@ service cloud.firestore {
 
     function isValidEvalResult(data) {
       return data.keys().hasAll(['id', 'runId', 'projectId', 'ownerId', 'testCaseId', 'testCaseName', 'category', 'severity', 'inputPrompt', 'agentResponse', 'expectedBehavior', 'ruleChecks', 'ruleScore', 'judgeOutput', 'finalVerdict', 'combinedScore', 'durationMs', 'agentMethod', 'judgeMethod', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'runId', 'projectId', 'ownerId', 'testCaseId', 'testCaseName', 'category', 'severity', 'inputPrompt', 'agentResponse', 'expectedBehavior', 'ruleChecks', 'ruleScore', 'judgeOutput', 'finalVerdict', 'combinedScore', 'durationMs', 'agentMethod', 'judgeMethod', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'runId', 'projectId', 'ownerId', 'memberEmails', 'testCaseId', 'testCaseName', 'category', 'severity', 'inputPrompt', 'agentResponse', 'expectedBehavior', 'ruleChecks', 'ruleScore', 'judgeOutput', 'finalVerdict', 'combinedScore', 'durationMs', 'agentMethod', 'judgeMethod', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.runId) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
         isValidId(data.testCaseId) &&
         data.testCaseName is string && data.testCaseName.size() >= 1 && data.testCaseName.size() <= 160 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
@@ -187,11 +289,11 @@ service cloud.firestore {
 
     function isValidReport(data) {
       return data.keys().hasAll(['id', 'projectId', 'ownerId', 'title', 'targetRunId', 'summary', 'recommendations', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'title', 'targetRunId', 'baselineRunId', 'summary', 'recommendations', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'memberEmails', 'title', 'targetRunId', 'baselineRunId', 'summary', 'recommendations', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
-        data.ownerId == request.auth.uid &&
+        (!('memberEmails' in data) || isValidEmailList(data.memberEmails)) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         isValidId(data.targetRunId) &&
         (!('baselineRunId' in data) || (data.baselineRunId is string && data.baselineRunId.size() <= 128)) &&
@@ -230,132 +332,291 @@ service cloud.firestore {
     }
 
     match /projects/{projectId} {
-      allow get: if isVerifiedAccount() && isValidId(projectId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(projectId) && isProjectMemberData(existing());
+      allow list: if isVerifiedAccount() && isProjectMemberData(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(projectId) &&
         isValidProject(incoming()) &&
         incoming().id == projectId &&
+        incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedAccount() &&
         isValidId(projectId) &&
         isValidProject(incoming()) &&
-        isOwner(existing()) &&
         incoming().id == existing().id &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'domain', 'updatedAt']);
+        (
+          // Action: Owner or Editor editing project metadata
+          (
+            isProjectEditorData(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'domain', 'updatedAt'])
+          ) ||
+          // Action: Owner-only collaborator access management
+          (
+            isOwner(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'memberEmails', 'memberRoles', 'updatedAt'])
+          ) ||
+          // Action: Owner updating metadata + collaborator fields together
+          (
+            isOwner(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'name', 'description', 'domain', 'memberEmails', 'memberRoles', 'updatedAt'])
+          )
+        );
       allow delete: if isVerifiedAccount() && isValidId(projectId) && isOwner(existing());
+
+      // Project Activity Timeline (Master Gate via parent projectId wildcard)
+      match /activities/{activityId} {
+        allow get: if isVerifiedAccount() && isValidId(projectId) && isValidId(activityId) && isProjectMember(projectId);
+        allow list: if isVerifiedAccount() && isValidId(projectId) && isProjectMember(projectId);
+        allow create: if isVerifiedAccount() &&
+          isValidId(projectId) &&
+          isValidId(activityId) &&
+          isValidProjectActivity(incoming()) &&
+          incoming().id == activityId &&
+          incoming().projectId == projectId &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().reverted == false &&
+          incoming().createdAt == request.time &&
+          canEditProjectAfter(projectId);
+        allow update: if isVerifiedAccount() &&
+          isValidId(projectId) &&
+          isValidId(activityId) &&
+          isValidProjectActivity(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().projectId == existing().projectId &&
+          incoming().actorUid == existing().actorUid &&
+          incoming().actorName == existing().actorName &&
+          incoming().actorEmail == existing().actorEmail &&
+          incoming().actorRole == existing().actorRole &&
+          incoming().actionType == existing().actionType &&
+          incoming().entityType == existing().entityType &&
+          incoming().entityId == existing().entityId &&
+          incoming().summary == existing().summary &&
+          incoming().createdAt == existing().createdAt &&
+          canEditProject(projectId) &&
+          (
+            // Action: Prune entry past 3-change window -> Permanent (terminal lock)
+            (
+              existing().revertible == true &&
+              existing().reverted == false &&
+              incoming().revertible == false &&
+              incoming().reverted == false &&
+              incoming().beforeSnapshot == null &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['revertible', 'beforeSnapshot'])
+            ) ||
+            // Action: Owner or Editor marks entry as reverted (terminal lock)
+            (
+              existing().revertible == true &&
+              existing().reverted == false &&
+              incoming().revertible == false &&
+              incoming().reverted == true &&
+              incoming().revertedByUid == request.auth.uid &&
+              incoming().revertedAt == request.time &&
+              incoming().beforeSnapshot == null &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['revertible', 'reverted', 'revertedByUid', 'revertedByName', 'revertedAt', 'beforeSnapshot'])
+            )
+          );
+        allow delete: if isVerifiedAccount() && isValidId(projectId) && isValidId(activityId) && isProjectOwner(projectId);
+      }
+
+      // Live Teammate Presence (Master Gate via parent projectId wildcard)
+      match /presence/{presenceUid} {
+        allow get: if isVerifiedAccount() && isValidId(projectId) && isValidId(presenceUid) && isProjectMember(projectId);
+        allow list: if isVerifiedAccount() && isValidId(projectId) && isProjectMember(projectId);
+        allow create: if isVerifiedAccount() &&
+          isValidId(projectId) &&
+          isValidId(presenceUid) &&
+          presenceUid == request.auth.uid &&
+          isValidProjectPresence(incoming()) &&
+          incoming().uid == presenceUid &&
+          incoming().projectId == projectId &&
+          incoming().lastSeenAt == request.time &&
+          isProjectMember(projectId);
+        allow update: if isVerifiedAccount() &&
+          isValidId(projectId) &&
+          isValidId(presenceUid) &&
+          presenceUid == request.auth.uid &&
+          isValidProjectPresence(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().projectId == existing().projectId &&
+          incoming().lastSeenAt == request.time &&
+          isProjectMember(projectId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'activeSection', 'lastSeenAt']);
+        allow delete: if isVerifiedAccount() &&
+          isValidId(projectId) &&
+          isValidId(presenceUid) &&
+          (presenceUid == request.auth.uid || isProjectOwner(projectId));
+      }
     }
 
     match /agentVersions/{versionId} {
-      allow get: if isVerifiedAccount() && isValidId(versionId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(versionId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
+      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(versionId) &&
         isValidAgentVersion(incoming()) &&
         incoming().id == versionId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        ownsProjectAfter(incoming().projectId);
+        canEditProjectAfter(incoming().projectId) &&
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
       allow update: if isVerifiedAccount() &&
         isValidId(versionId) &&
         isValidAgentVersion(incoming()) &&
-        isOwner(existing()) &&
         incoming().id == existing().id &&
         incoming().projectId == existing().projectId &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(versionId) && isOwner(existing());
+        (
+          (
+            canEditProject(existing().projectId) &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'updatedAt'])
+          ) ||
+          (
+            isProjectOwner(existing().projectId) &&
+            incoming().updatedAt == existing().updatedAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
+          )
+        );
+      allow delete: if isVerifiedAccount() && isValidId(versionId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
 
     match /traces/{traceId} {
-      allow get: if isVerifiedAccount() && isValidId(traceId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(traceId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
+      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(traceId) &&
         isValidTrace(incoming()) &&
         incoming().id == traceId &&
         incoming().createdAt == request.time &&
-        ownsProjectAfter(incoming().projectId);
-      allow delete: if isVerifiedAccount() && isValidId(traceId) && isOwner(existing());
+        canEditProjectAfter(incoming().projectId) &&
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+      allow update: if isVerifiedAccount() &&
+        isValidId(traceId) &&
+        isValidTrace(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        isProjectOwner(existing().projectId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails']);
+      allow delete: if isVerifiedAccount() && isValidId(traceId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
 
     match /testCases/{testCaseId} {
-      allow get: if isVerifiedAccount() && isValidId(testCaseId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(testCaseId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
+      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(testCaseId) &&
         isValidTestCase(incoming()) &&
         incoming().id == testCaseId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        ownsProjectAfter(incoming().projectId);
+        canEditProjectAfter(incoming().projectId) &&
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
       allow update: if isVerifiedAccount() &&
         isValidId(testCaseId) &&
         isValidTestCase(incoming()) &&
-        isOwner(existing()) &&
         incoming().id == existing().id &&
         incoming().projectId == existing().projectId &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'updatedAt'])
+          (
+            canEditProject(existing().projectId) &&
+            incoming().updatedAt == request.time &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'updatedAt'])
+            )
+          ) ||
+          (
+            isProjectOwner(existing().projectId) &&
+            incoming().updatedAt == existing().updatedAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
+          )
         );
-      allow delete: if isVerifiedAccount() && isValidId(testCaseId) && isOwner(existing());
+      allow delete: if isVerifiedAccount() && isValidId(testCaseId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
 
     match /evalRuns/{runId} {
-      allow get: if isVerifiedAccount() && isValidId(runId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(runId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
+      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(runId) &&
         isValidEvalRun(incoming()) &&
         incoming().id == runId &&
         incoming().createdAt == request.time &&
-        ownsProjectAfter(incoming().projectId);
+        canEditProjectAfter(incoming().projectId) &&
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
       allow update: if isVerifiedAccount() &&
         isValidId(runId) &&
         isValidEvalRun(incoming()) &&
-        isOwner(existing()) &&
-        existing().status == 'running' &&
         incoming().id == existing().id &&
         incoming().projectId == existing().projectId &&
         incoming().ownerId == existing().ownerId &&
         incoming().agentVersionId == existing().agentVersionId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs']);
-      allow delete: if isVerifiedAccount() && isValidId(runId) && isOwner(existing());
+        (
+          (
+            canEditProject(existing().projectId) &&
+            existing().status == 'running' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs'])
+          ) ||
+          (
+            isProjectOwner(existing().projectId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
+          )
+        );
+      allow delete: if isVerifiedAccount() && isValidId(runId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
 
     match /evalResults/{resultId} {
-      allow get: if isVerifiedAccount() && isValidId(resultId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(resultId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
+      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(resultId) &&
         isValidEvalResult(incoming()) &&
         incoming().id == resultId &&
         incoming().createdAt == request.time &&
-        ownsProjectAfter(incoming().projectId);
-      allow delete: if isVerifiedAccount() && isValidId(resultId) && isOwner(existing());
+        canEditProjectAfter(incoming().projectId) &&
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+      allow update: if isVerifiedAccount() &&
+        isValidId(resultId) &&
+        isValidEvalResult(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        isProjectOwner(existing().projectId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails']);
+      allow delete: if isVerifiedAccount() && isValidId(resultId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
 
     match /reports/{reportId} {
-      allow get: if isVerifiedAccount() && isValidId(reportId) && isOwner(existing());
-      allow list: if isVerifiedAccount() && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedAccount() && isValidId(reportId) && (existing().ownerId == request.auth.uid || isProjectMember(existing().projectId));
+      allow list: if isVerifiedAccount() && isReadableByDocAccess(existing());
       allow create: if isVerifiedAccount() &&
         isValidId(reportId) &&
         isValidReport(incoming()) &&
         incoming().id == reportId &&
         incoming().createdAt == request.time &&
-        ownsProjectAfter(incoming().projectId);
-      allow delete: if isVerifiedAccount() && isValidId(reportId) && isOwner(existing());
+        canEditProjectAfter(incoming().projectId) &&
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+      allow update: if isVerifiedAccount() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        isProjectOwner(existing().projectId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails']);
+      allow delete: if isVerifiedAccount() && isValidId(reportId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
   }
 }

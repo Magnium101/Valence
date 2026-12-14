@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   DOMAIN_LABELS,
+  getUserProjectRole,
   type AgentVersion,
   type EvalRun,
   type Project,
@@ -22,6 +23,8 @@ interface ProjectSwitcherProps {
   activeProjectId: string;
   dashboardScope: 'all' | string;
   isOnDashboard: boolean;
+  currentUserId: string;
+  userEmail: string;
   disabled?: boolean;
   onSelectProject: (projectId: string) => void;
   onSelectAllProjects: () => void;
@@ -35,6 +38,8 @@ export const ProjectSwitcher: React.FC<ProjectSwitcherProps> = ({
   activeProjectId,
   dashboardScope,
   isOnDashboard,
+  currentUserId,
+  userEmail,
   disabled = false,
   onSelectProject,
   onSelectAllProjects,
@@ -217,6 +222,7 @@ export const ProjectSwitcher: React.FC<ProjectSwitcherProps> = ({
               filteredProjects.map((proj) => {
                 const isSelected = !showingAll && proj.id === activeProject?.id;
                 const isLastActive = showingAll && proj.id === activeProject?.id;
+                const role = getUserProjectRole(proj, currentUserId, userEmail);
                 const vCount = agentVersions.filter((v) => v.projectId === proj.id).length;
                 const rCount = evalRuns.filter((r) => r.projectId === proj.id).length;
 
@@ -253,6 +259,12 @@ export const ProjectSwitcher: React.FC<ProjectSwitcherProps> = ({
                         <span className="font-mono tabular-nums">
                           {rCount} {rCount === 1 ? 'run' : 'runs'}
                         </span>
+                        {role && role !== 'owner' && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="capitalize text-[#9BA3B2]">Shared ({role})</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" />}

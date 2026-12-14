@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Cloud, Loader2, Menu, Search } from 'lucide-react';
+import { Cloud, History, Loader2, Menu, Search } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingView } from './components/LandingView';
 import { AuthView, type AuthCardMode } from './components/AuthView';
@@ -24,6 +24,7 @@ import { DocsView, SettingsView } from './components/SettingsAndDocsView';
 import { ResultForensicsDrawer } from './components/ResultForensicsDrawer';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { ProjectSwitcher } from './components/ProjectSwitcher';
+import { LivePresenceBar } from './components/LivePresenceBar';
 import { RateLimitBanner } from './components/RateLimitBanner';
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
 import { auth, signOutUser, updateAuthDisplayName } from './lib/firebase';
@@ -32,30 +33,50 @@ import {
   deleteProjectCascadeFromCloud,
   deleteTestCaseFromCloud,
   getUserProfile,
-  loadUserWorkspaceFromCloud,
+  removeProjectPresence,
+  revertProjectActivityInCloud,
   saveAgentVersionToCloud,
   saveEvalRunAndResultsToCloud,
   saveProjectToCloud,
   saveReportToCloud,
   saveTestCaseToCloud,
   saveTraceToCloud,
+  subscribeToProjectActivities,
+  subscribeToProjectPresence,
+  subscribeToUserWorkspace,
+  updateProjectCollaboratorsInCloud,
+  updateProjectMetadataInCloud,
   updateUserDisplayName,
   updateUserTourCompleted,
+  upsertProjectPresence,
+  type ActivityActor,
 } from './lib/firestoreRepo';
-import type {
-  AgentVersion,
-  BehaviorProfile,
-  DomainType,
-  EvalResult,
-  EvalRun,
-  ExecutionMethod,
-  NavSection,
-  Project,
-  SavedReport,
-  TestCase,
-  Trace,
-  UserProfile,
+import {
+  getUserProjectRole,
+  type AgentVersion,
+  type BehaviorProfile,
+  type CollaboratorRole,
+  type DomainType,
+  type EvalResult,
+  type EvalRun,
+  type ExecutionMethod,
+  type NavSection,
+  type Project,
+  type ProjectActivity,
+  type ProjectPresence,
+  type SavedReport,
+  type TestCase,
+  type Trace,
+  type UserProfile,
 } from './types/assurance';
+
+interface ToastNotice {
+  id: number;
+  message: string;
+  tone: 'neutral' | 'success' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 function ValenceApp() {
   // Entry flow state (unauthenticated)
@@ -83,7 +104,7 @@ function ValenceApp() {
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMethod>('live_gemini');
 
-  // Strictly Clean Zero-State Workspace Data (backed solely by authenticated user's Firestore records)
+  // Real-Time Firestore Workspace State (Owned + Shared Projects)
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [dashboardScope, setDashboardScope] = useState<'all' | string>('all');
@@ -94,6 +115,10 @@ function ValenceApp() {
   const [evalResults, setEvalResults] = useState<EvalResult[]>([]);
   const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
 
+  // Active Project Real-Time Collaboration State
+  const [projectActivities, setProjectActivities] = useState<ProjectActivity[]>([]);
+  const [projectPresence, setProjectPresence] = useState<ProjectPresence[]>([]);
+
   // Interactive Focus State
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runnerInitialVersionId, setRunnerInitialVersionId] = useState<string | undefined>(undefined);
@@ -101,7 +126,12 @@ function ValenceApp() {
   const [generatingTests, setGeneratingTests] = useState(false);
   const [isEvalRunning, setIsEvalRunning] = useState(false);
   const [newProjectNonce, setNewProjectNonce] = useState(0);
-  const [toast, setToast] = useState<{ message: string; tone: 'neutral' | 'success' | 'error' } | null>(null);
+  const [openTimelineNonce, setOpenTimelineNonce] = useState(0);
+  const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  const workspaceUnsubRef = useRef<(() => void) | null>(null);
+  const scopeRestoredRef = useRef(false);
+  const toastIdRef = useRef(0);
 
   const readSavedProjectScope = (
     uid: string
@@ -135,12 +165,26 @@ function ValenceApp() {
     }
   };
 
-  const showToast = (message: string, tone: 'neutral' | 'success' | 'error' = 'neutral') => {
-    setToast({ message, tone });
-    setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 3800);
-  };
+  const showToast = useCallback(
+    (
+      message: string,
+      tone: 'neutral' | 'success' | 'error' = 'neutral',
+      action?: { label: string; onClick: () => void }
+    ) => {
+      const id = ++toastIdRef.current;
+      setToast({
+        id,
+        message,
+        tone,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      window.setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev));
+      }, action ? 5500 : 3800);
+    },
+    []
+  );
 
   // Global Cmd+K / Ctrl+K shortcut when signed in
   useEffect(() => {
@@ -162,9 +206,16 @@ function ValenceApp() {
       .catch(() => setGeminiConfigured(false));
   }, []);
 
-  // Subscribe to Firebase Auth state & load user's isolated Firestore workspace
+  // Subscribe to Firebase Auth state & attach live real-time Firestore workspace listeners
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+      // Clean up prior workspace listeners on user switch / sign-out
+      if (workspaceUnsubRef.current) {
+        workspaceUnsubRef.current();
+        workspaceUnsubRef.current = null;
+      }
+      scopeRestoredRef.current = false;
+
       setUser(nextUser);
       if (!nextUser) {
         setUserProfile(null);
@@ -177,11 +228,14 @@ function ValenceApp() {
         setEvalRuns([]);
         setEvalResults([]);
         setSavedReports([]);
+        setProjectActivities([]);
+        setProjectPresence([]);
         setSelectedRunId(null);
         setInspectedResult(null);
         setIsEvalRunning(false);
         setTourOpen(false);
         setShowGoogleNotice(false);
+        setWorkspaceLoading(false);
         setAuthReady(true);
         return;
       }
@@ -216,55 +270,243 @@ function ValenceApp() {
         }
         setUserProfile(profile);
 
-        const cloud = await loadUserWorkspaceFromCloud(nextUser.uid);
-        setProjects(cloud.projects);
+        // Attach real-time Firestore workspace stream (owned + shared projects & artifacts)
+        workspaceUnsubRef.current = subscribeToUserWorkspace({
+          uid: nextUser.uid,
+          email: nextUser.email || profile.email || '',
+          onUpdate: (cloud, isInitialReady) => {
+            setProjects(cloud.projects);
+            setAgentVersions(cloud.agentVersions);
+            setTraces(cloud.traces);
+            setTestCases(cloud.testCases);
+            setEvalRuns(cloud.evalRuns);
+            setEvalResults(cloud.evalResults);
+            setSavedReports(cloud.reports);
 
-        const saved = readSavedProjectScope(nextUser.uid);
-        const restoredActiveId =
-          saved.activeProjectId && cloud.projects.some((p) => p.id === saved.activeProjectId)
-            ? saved.activeProjectId
-            : cloud.projects[0]?.id ?? '';
-        const restoredDashboardScope =
-          saved.dashboardScope === 'all'
-            ? 'all'
-            : saved.dashboardScope && cloud.projects.some((p) => p.id === saved.dashboardScope)
-              ? saved.dashboardScope
-              : cloud.projects.length > 1
-                ? 'all'
-                : restoredActiveId || 'all';
+            if (isInitialReady && !scopeRestoredRef.current) {
+              scopeRestoredRef.current = true;
+              const saved = readSavedProjectScope(nextUser.uid);
+              const restoredActiveId =
+                saved.activeProjectId && cloud.projects.some((p) => p.id === saved.activeProjectId)
+                  ? saved.activeProjectId
+                  : cloud.projects[0]?.id ?? '';
+              const restoredDashboardScope =
+                saved.dashboardScope === 'all'
+                  ? 'all'
+                  : saved.dashboardScope && cloud.projects.some((p) => p.id === saved.dashboardScope)
+                    ? saved.dashboardScope
+                    : cloud.projects.length > 1
+                      ? 'all'
+                      : restoredActiveId || 'all';
 
-        setActiveProjectId(restoredActiveId);
-        setDashboardScope(restoredDashboardScope);
-        setAgentVersions(cloud.agentVersions);
-        setTraces(cloud.traces);
-        setTestCases(cloud.testCases);
-        setEvalRuns(cloud.evalRuns);
-        setEvalResults(cloud.evalResults);
-        setSavedReports(cloud.reports);
+              setActiveProjectId(restoredActiveId);
+              setDashboardScope(restoredDashboardScope);
+              const firstRunForActive = cloud.evalRuns.find((r) => r.projectId === restoredActiveId);
+              setSelectedRunId(firstRunForActive?.id ?? null);
+              setWorkspaceLoading(false);
+              setAuthReady(true);
 
-        const firstRunForActive = cloud.evalRuns.find((r) => r.projectId === restoredActiveId);
-        setSelectedRunId(firstRunForActive?.id ?? null);
-
-        // Trigger onboarding spotlight tour automatically on first visit (after Google notice if shown)
-        if (!profile.tourCompleted && !pendingGoogleNoticeRef.current) {
-          setActiveSection('dashboard');
-          window.setTimeout(() => setTourOpen(true), 240);
-        }
+              if (!profile?.tourCompleted && !pendingGoogleNoticeRef.current) {
+                setActiveSection('dashboard');
+                window.setTimeout(() => setTourOpen(true), 240);
+              }
+            }
+          },
+          onError: (err) => {
+            console.warn('Live workspace sync notice:', err);
+          },
+        });
       } catch (err) {
         console.warn('Workspace load notice:', err);
-      } finally {
         setWorkspaceLoading(false);
         setAuthReady(true);
       }
     });
-    return () => unsub();
+
+    return () => {
+      unsubAuth();
+      if (workspaceUnsubRef.current) {
+        workspaceUnsubRef.current();
+        workspaceUnsubRef.current = null;
+      }
+    };
   }, []);
 
-  const ownerId = user?.uid ?? '';
+  // Reconcile activeProjectId if a shared project is revoked or deleted in real time
+  useEffect(() => {
+    if (!scopeRestoredRef.current) return;
+    if (projects.length === 0) {
+      if (activeProjectId) setActiveProjectId('');
+      return;
+    }
+    if (!activeProjectId || !projects.some((p) => p.id === activeProjectId)) {
+      const nextId = projects[0].id;
+      setActiveProjectId(nextId);
+      setDashboardScope((prev) =>
+        prev === 'all' || projects.some((p) => p.id === prev) ? prev : nextId
+      );
+    }
+  }, [projects, activeProjectId]);
+
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
     [projects, activeProjectId]
   );
+
+  const resolvedDisplayName = useMemo(() => {
+    if (!user) return 'Valence Member';
+    const emailLower = (user.email || '').trim().toLowerCase();
+    const emailPrefix = emailLower.split('@')[0] || '';
+    const isGenericOrEmail = (val: string | null | undefined) => {
+      const t = (val || '').trim();
+      if (!t) return true;
+      if (t.includes('@')) return true;
+      if (t === 'Valence User' || t === 'Valence Member') return true;
+      return false;
+    };
+
+    const profileName = userProfile?.displayName?.trim() || '';
+    const authName = user.displayName?.trim() || '';
+
+    if (!isGenericOrEmail(profileName) && profileName.toLowerCase() !== emailPrefix) {
+      return profileName;
+    }
+    if (!isGenericOrEmail(authName)) {
+      return authName;
+    }
+    if (!isGenericOrEmail(profileName)) {
+      return profileName;
+    }
+    return 'Valence Member';
+  }, [user, userProfile]);
+
+  const activeProjectRole = useMemo(
+    () => getUserProjectRole(activeProject, user?.uid ?? '', user?.email ?? ''),
+    [activeProject, user]
+  );
+  const canEditActiveProject = activeProjectRole === 'owner' || activeProjectRole === 'editor';
+
+  // For creating child docs inside a shared project, ownerId must always be the project's ownerId
+  const effectiveProjectOwnerId = activeProject?.ownerId ?? user?.uid ?? '';
+
+  const buildActorForProject = useCallback(
+    (project: Project | undefined): ActivityActor | undefined => {
+      if (!user) return undefined;
+      const role = getUserProjectRole(project, user.uid, user.email || '') ?? 'owner';
+      return {
+        uid: user.uid,
+        displayName: resolvedDisplayName,
+        email: (user.email || userProfile?.email || '').trim().toLowerCase(),
+        role,
+      };
+    },
+    [user, userProfile, resolvedDisplayName]
+  );
+
+  // Real-time subscription to Active Project's Activity Timeline + Live Teammate Change Alerts
+  useEffect(() => {
+    if (!user || !activeProject?.id) {
+      setProjectActivities([]);
+      return;
+    }
+
+    const projectId = activeProject.id;
+    let initialized = false;
+    const seenIds = new Set<string>();
+
+    const unsub = subscribeToProjectActivities(
+      projectId,
+      (list) => {
+        setProjectActivities(list);
+
+        if (!initialized) {
+          for (const item of list) seenIds.add(item.id);
+          initialized = true;
+          return;
+        }
+
+        const newlyArrived = list.filter((item) => !seenIds.has(item.id));
+        for (const item of newlyArrived) seenIds.add(item.id);
+
+        const teammateEvent = newlyArrived.find((item) => item.actorUid !== user.uid);
+        if (teammateEvent) {
+          showToast(`${teammateEvent.actorName}: ${teammateEvent.summary}`, 'neutral', {
+            label: 'View Timeline',
+            onClick: () => {
+              setActiveSection('projects');
+              setOpenTimelineNonce((n) => n + 1);
+            },
+          });
+        }
+      },
+      (err) => {
+        console.warn('Activity timeline listener notice:', err);
+      }
+    );
+
+    return () => unsub();
+  }, [user, activeProject?.id, showToast]);
+
+  // Real-time subscription to Active Project's Online Presence + Sparse Heartbeat
+  useEffect(() => {
+    if (!user || !activeProject?.id || !activeProjectRole) {
+      setProjectPresence([]);
+      return;
+    }
+
+    const projectId = activeProject.id;
+    const uid = user.uid;
+    const email = (user.email || userProfile?.email || '').trim().toLowerCase();
+
+    const unsubPresence = subscribeToProjectPresence(
+      projectId,
+      (list) => setProjectPresence(list),
+      (err) => console.warn('Presence listener notice:', err)
+    );
+
+    const publishPresence = () => {
+      upsertProjectPresence({
+        projectId,
+        uid,
+        displayName: resolvedDisplayName,
+        email,
+        role: activeProjectRole,
+        activeSection,
+      });
+    };
+
+    publishPresence();
+    const heartbeatId = window.setInterval(publishPresence, 45_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') publishPresence();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubPresence();
+    };
+  }, [
+    user,
+    userProfile?.email,
+    activeProject?.id,
+    activeProjectRole,
+    activeSection,
+    resolvedDisplayName,
+  ]);
+
+  // Clean up presence doc only when switching away from a project or unmounting
+  const prevPresenceProjectRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prevId = prevPresenceProjectRef.current;
+    const nextId = activeProject?.id ?? null;
+    if (prevId && prevId !== nextId && user?.uid) {
+      removeProjectPresence(prevId, user.uid);
+    }
+    prevPresenceProjectRef.current = nextId;
+  }, [activeProject?.id, user?.uid]);
 
   // Strictly scoped workspace slices for all working tabs
   const projectAgentVersions = useMemo(
@@ -391,6 +633,9 @@ function ValenceApp() {
   };
 
   const handleSignOut = async () => {
+    if (activeProject?.id && user?.uid) {
+      await removeProjectPresence(activeProject.id, user.uid);
+    }
     await signOutUser();
     setEntryScreen('landing');
     showToast('Signed out securely.', 'neutral');
@@ -410,17 +655,22 @@ function ValenceApp() {
     showToast(`Display name updated to "${savedName}".`, 'success');
   };
 
-  // --- Workspace CRUD Handlers ---
+  // --- Collaborative Workspace CRUD Handlers ---
 
   const handleCreateProject = (data: { name: string; description: string; domain: DomainType }) => {
     if (!user) return;
     const now = new Date().toISOString();
+    const userEmailLower = (user.email || '').trim().toLowerCase();
     const newProject: Project = {
       id: `proj_${Date.now().toString(36)}`,
       ownerId: user.uid,
+      ownerEmail: userEmailLower,
+      ownerName: resolvedDisplayName,
       name: data.name,
       description: data.description,
       domain: data.domain,
+      memberEmails: [],
+      memberRoles: {},
       createdAt: now,
       updatedAt: now,
     };
@@ -428,6 +678,7 @@ function ValenceApp() {
       id: `ver_${Date.now().toString(36)}`,
       projectId: newProject.id,
       ownerId: user.uid,
+      memberEmails: [],
       agentName: data.name,
       versionTag: 'v1.0',
       modelName: 'gemini-4-hydrogen',
@@ -439,6 +690,13 @@ function ValenceApp() {
       updatedAt: now,
     };
 
+    const actor: ActivityActor = {
+      uid: user.uid,
+      displayName: resolvedDisplayName,
+      email: userEmailLower,
+      role: 'owner',
+    };
+
     setProjects((prev) => [newProject, ...prev]);
     setAgentVersions((prev) => [starterVersion, ...prev]);
     setActiveProjectId(newProject.id);
@@ -448,9 +706,107 @@ function ValenceApp() {
     persistProjectScope(user.uid, newProject.id, newProject.id);
     showToast(`Created project "${newProject.name}" with v1.0 baseline.`, 'success');
 
-    saveProjectToCloud(newProject)
-      .then(() => saveAgentVersionToCloud(starterVersion))
+    saveProjectToCloud(newProject, actor)
+      .then(() => saveAgentVersionToCloud(starterVersion, newProject, actor, false))
       .catch((e) => console.error(e));
+  };
+
+  const handleUpdateProjectMetadata = async (
+    project: Project,
+    updates: { name: string; description: string; domain: DomainType }
+  ) => {
+    if (!user || !canEditActiveProject) return;
+    const actor = buildActorForProject(project);
+    if (!actor) return;
+
+    await updateProjectMetadataInCloud({ project, updates, actor });
+    showToast(`Updated project settings for "${updates.name}".`, 'success');
+  };
+
+  const handleInviteCollaborator = async (email: string, role: CollaboratorRole) => {
+    if (!user || !activeProject || activeProjectRole !== 'owner') {
+      throw new Error('Only the Project Owner can invite collaborators.');
+    }
+    const actor = buildActorForProject(activeProject);
+    if (!actor) return;
+
+    const currentEmails = activeProject.memberEmails ?? [];
+    const currentRoles = activeProject.memberRoles ?? {};
+    const nextEmails = Array.from(new Set([...currentEmails, email]));
+    const nextRoles: Record<string, CollaboratorRole> = { ...currentRoles, [email]: role };
+
+    await updateProjectCollaboratorsInCloud({
+      project: activeProject,
+      memberEmails: nextEmails,
+      memberRoles: nextRoles,
+      actor,
+      targetEmail: email,
+      changeSummary: `Invited ${email} as ${role === 'editor' ? 'Editor' : 'Viewer'}`,
+    });
+    showToast(`Added ${email} as ${role === 'editor' ? 'Editor' : 'Viewer'}.`, 'success');
+  };
+
+  const handleChangeCollaboratorRole = async (email: string, role: CollaboratorRole) => {
+    if (!user || !activeProject || activeProjectRole !== 'owner') {
+      throw new Error('Only the Project Owner can update collaborator roles.');
+    }
+    const actor = buildActorForProject(activeProject);
+    if (!actor) return;
+
+    const currentEmails = activeProject.memberEmails ?? [];
+    const currentRoles = activeProject.memberRoles ?? {};
+    const nextRoles: Record<string, CollaboratorRole> = { ...currentRoles, [email]: role };
+
+    await updateProjectCollaboratorsInCloud({
+      project: activeProject,
+      memberEmails: currentEmails,
+      memberRoles: nextRoles,
+      actor,
+      targetEmail: email,
+      changeSummary: `Changed ${email}'s role to ${role === 'editor' ? 'Editor' : 'Viewer'}`,
+    });
+    showToast(`Updated ${email} to ${role === 'editor' ? 'Editor' : 'Viewer'}.`, 'success');
+  };
+
+  const handleRemoveCollaborator = async (email: string) => {
+    if (!user || !activeProject || activeProjectRole !== 'owner') {
+      throw new Error('Only the Project Owner can remove collaborators.');
+    }
+    const actor = buildActorForProject(activeProject);
+    if (!actor) return;
+
+    const currentEmails = activeProject.memberEmails ?? [];
+    const currentRoles = activeProject.memberRoles ?? {};
+    const nextEmails = currentEmails.filter((e) => e !== email);
+    const nextRoles: Record<string, CollaboratorRole> = {};
+    for (const em of nextEmails) {
+      nextRoles[em] = currentRoles[em] === 'editor' ? 'editor' : 'viewer';
+    }
+
+    await updateProjectCollaboratorsInCloud({
+      project: activeProject,
+      memberEmails: nextEmails,
+      memberRoles: nextRoles,
+      actor,
+      targetEmail: email,
+      changeSummary: `Removed ${email} from project access`,
+    });
+    showToast(`Revoked access for ${email}.`, 'neutral');
+  };
+
+  const handleRevertActivity = async (activity: ProjectActivity) => {
+    if (!user || !activeProject || !canEditActiveProject) {
+      throw new Error('Only the Project Owner and Editors can revert changes.');
+    }
+    const actor = buildActorForProject(activeProject);
+    if (!actor) return;
+
+    await revertProjectActivityInCloud({
+      project: activeProject,
+      activity,
+      actor,
+    });
+    showToast(`Reverted: ${activity.summary}`, 'success');
   };
 
   const handleCreateAgentVersion = (data: {
@@ -463,50 +819,70 @@ function ValenceApp() {
     behaviorProfile: BehaviorProfile;
     notes: string;
   }) => {
-    if (!user) return;
+    if (!user || !canEditActiveProject) return;
+    const targetProject = projects.find((p) => p.id === data.projectId) ?? activeProject;
+    const actor = buildActorForProject(targetProject);
     const now = new Date().toISOString();
     const version: AgentVersion = {
       id: `ver_${Date.now().toString(36)}`,
-      ownerId: user.uid,
+      ownerId: targetProject?.ownerId ?? user.uid,
+      memberEmails: targetProject?.memberEmails ?? [],
       ...data,
       createdAt: now,
       updatedAt: now,
     };
     setAgentVersions((prev) => [version, ...prev]);
     showToast(`Registered ${version.agentName} ${version.versionTag}.`, 'success');
-    saveAgentVersionToCloud(version).catch((e) => console.error(e));
+    saveAgentVersionToCloud(version, targetProject, actor, true).catch((e) => console.error(e));
   };
 
   const handleImportTraces = (imported: Trace[]) => {
-    if (!user) return;
-    setTraces((prev) => [...imported, ...prev]);
-    showToast(`Imported ${imported.length} validated conversation trace(s).`, 'success');
-    imported.slice(0, 15).forEach((tr) => {
-      saveTraceToCloud(tr).catch((e) => console.error(e));
+    if (!user || !canEditActiveProject || !activeProject) return;
+    const actor = buildActorForProject(activeProject);
+    const normalized = imported.map((tr) => ({
+      ...tr,
+      ownerId: activeProject.ownerId,
+      memberEmails: activeProject.memberEmails ?? [],
+    }));
+    setTraces((prev) => [...normalized, ...prev]);
+    showToast(`Imported ${normalized.length} validated conversation trace(s).`, 'success');
+    normalized.slice(0, 15).forEach((tr) => {
+      saveTraceToCloud(tr, activeProject, actor).catch((e) => console.error(e));
     });
   };
 
   const handleGenerateTests = async (selectedTraces: Trace[]) => {
-    if (!user || !activeProjectId) return;
+    if (!user || !activeProject || !canEditActiveProject) return;
+    const actor = buildActorForProject(activeProject);
     setGeneratingTests(true);
     try {
       const { testCases: synthesized, method } = await generateTestsFromTracesApi(
         selectedTraces,
-        activeProjectId,
-        user.uid,
+        activeProject.id,
+        activeProject.ownerId,
         defaultExecutionMode
       );
-      setTestCases((prev) => [...synthesized, ...prev]);
+      const scoped = synthesized.map((tc) => ({
+        ...tc,
+        ownerId: activeProject.ownerId,
+        memberEmails: activeProject.memberEmails ?? [],
+      }));
+      setTestCases((prev) => [...scoped, ...prev]);
       setActiveSection('test_cases');
       showToast(
-        `Synthesized ${synthesized.length} draft test case(s) via ${
+        `Synthesized ${scoped.length} draft test case(s) via ${
           method === 'live_gemini' ? 'Live AI Engine' : 'Deterministic Engine'
         }. Review before approving.`,
         'success'
       );
-      synthesized.forEach((tc) => {
-        saveTestCaseToCloud(tc, false).catch((e) => console.error(e));
-      });
+      for (const tc of scoped) {
+        await saveTestCaseToCloud(tc, {
+          isUpdate: false,
+          project: activeProject,
+          actor,
+          customSummary: `Synthesized draft test case "${tc.name}" from trace`,
+        });
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Test synthesis failed.', 'error');
     } finally {
@@ -517,6 +893,10 @@ function ValenceApp() {
   const handleDeleteProjectCascade = async (projectId: string) => {
     if (!user) return;
     const target = projects.find((p) => p.id === projectId);
+    if (!target || target.ownerId !== user.uid) {
+      showToast('Only the Project Owner can delete this project.', 'error');
+      return;
+    }
     await deleteProjectCascadeFromCloud(projectId);
 
     const nextProjects = projects.filter((p) => p.id !== projectId);
@@ -547,33 +927,47 @@ function ValenceApp() {
     setSelectedRunId(latestRunForNext?.id ?? null);
     persistProjectScope(user.uid, nextActiveId, nextDashScope);
     showToast(
-      target
-        ? `Permanently deleted "${target.name}" and all associated workspace records.`
-        : 'Project and all associated records were permanently deleted.',
+      `Permanently deleted "${target.name}" and all associated workspace records.`,
       'success'
     );
   };
 
   const handleSaveTestCase = (tc: TestCase, isNew: boolean) => {
-    if (!user) return;
+    if (!user || !canEditActiveProject || !activeProject) return;
+    const actor = buildActorForProject(activeProject);
+    const previousTestCase = isNew ? undefined : testCases.find((existing) => existing.id === tc.id);
+    const scopedTc: TestCase = {
+      ...tc,
+      ownerId: activeProject.ownerId,
+      memberEmails: activeProject.memberEmails ?? [],
+    };
     setTestCases((prev) =>
-      isNew ? [tc, ...prev] : prev.map((existing) => (existing.id === tc.id ? tc : existing))
+      isNew ? [scopedTc, ...prev] : prev.map((existing) => (existing.id === scopedTc.id ? scopedTc : existing))
     );
-    showToast(isNew ? `Created test case "${tc.name}".` : `Updated "${tc.name}".`, 'success');
-    saveTestCaseToCloud(tc, !isNew).catch((e) => console.error(e));
+    showToast(isNew ? `Created test case "${scopedTc.name}".` : `Updated "${scopedTc.name}".`, 'success');
+    saveTestCaseToCloud(scopedTc, {
+      isUpdate: !isNew,
+      project: activeProject,
+      actor,
+      previousTestCase,
+    }).catch((e) => console.error(e));
   };
 
   const handleDeleteTestCase = (id: string) => {
-    if (!user) return;
+    if (!user || !canEditActiveProject || !activeProject) return;
+    const target = testCases.find((tc) => tc.id === id);
+    if (!target) return;
+    const actor = buildActorForProject(activeProject);
     setTestCases((prev) => prev.filter((tc) => tc.id !== id));
-    showToast('Deleted test case.', 'neutral');
-    deleteTestCaseFromCloud(id).catch((e) => console.error(e));
+    showToast(`Deleted test case "${target.name}".`, 'neutral');
+    deleteTestCaseFromCloud(target, actor).catch((e) => console.error(e));
   };
 
   const handleApproveTestCase = (id: string) => {
-    if (!user) return;
+    if (!user || !canEditActiveProject || !activeProject) return;
     const target = testCases.find((t) => t.id === id);
     if (!target) return;
+    const actor = buildActorForProject(activeProject);
     const updated: TestCase = {
       ...target,
       status: 'approved',
@@ -581,54 +975,52 @@ function ValenceApp() {
     };
     setTestCases((prev) => prev.map((t) => (t.id === id ? updated : t)));
     showToast(`Approved "${updated.name}" for evaluation runs.`, 'success');
-    saveTestCaseToCloud(updated, true).catch((e) => console.error(e));
+    saveTestCaseToCloud(updated, {
+      isUpdate: true,
+      project: activeProject,
+      actor,
+      previousTestCase: target,
+      customSummary: `Approved test case "${updated.name}"`,
+    }).catch((e) => console.error(e));
   };
 
   const handleRunCompleted = (run: EvalRun, results: EvalResult[]) => {
-    if (!user) return;
-    setEvalRuns((prev) => [run, ...prev]);
-    setEvalResults((prev) => [...results, ...prev]);
-    setSelectedRunId(run.id);
+    if (!user || !canEditActiveProject || !activeProject) return;
+    const actor = buildActorForProject(activeProject);
+    const scopedRun: EvalRun = {
+      ...run,
+      ownerId: activeProject.ownerId,
+      memberEmails: activeProject.memberEmails ?? [],
+    };
+    const scopedResults: EvalResult[] = results.map((r) => ({
+      ...r,
+      ownerId: activeProject.ownerId,
+      memberEmails: activeProject.memberEmails ?? [],
+    }));
+    setEvalRuns((prev) => [scopedRun, ...prev]);
+    setEvalResults((prev) => [...scopedResults, ...prev]);
+    setSelectedRunId(scopedRun.id);
     showToast(
-      `Run "${run.runLabel}" completed: ${run.overallScore.toFixed(1)}% (${run.passedCount} passed, ${run.failedCount} failed).`,
-      run.failedCount === 0 ? 'success' : 'neutral'
+      `Run "${scopedRun.runLabel}" completed: ${scopedRun.overallScore.toFixed(1)}% (${scopedRun.passedCount} passed, ${scopedRun.failedCount} failed).`,
+      scopedRun.failedCount === 0 ? 'success' : 'neutral'
     );
-    saveEvalRunAndResultsToCloud(run, results).catch((e) => console.error(e));
+    saveEvalRunAndResultsToCloud(scopedRun, scopedResults, activeProject, actor).catch((e) =>
+      console.error(e)
+    );
   };
 
   const handleSaveReport = (report: SavedReport) => {
-    if (!user) return;
-    setSavedReports((prev) => [report, ...prev]);
-    showToast('Saved assurance report snapshot.', 'success');
-    saveReportToCloud(report).catch((e) => console.error(e));
-  };
-
-  const resolvedDisplayName = useMemo(() => {
-    if (!user) return 'Valence Member';
-    const emailLower = (user.email || '').trim().toLowerCase();
-    const emailPrefix = emailLower.split('@')[0] || '';
-    const isGenericOrEmail = (val: string | null | undefined) => {
-      const t = (val || '').trim();
-      if (!t) return true;
-      if (t.includes('@')) return true;
-      if (t === 'Valence User' || t === 'Valence Member') return true;
-      return false;
+    if (!user || !canEditActiveProject || !activeProject) return;
+    const actor = buildActorForProject(activeProject);
+    const scopedReport: SavedReport = {
+      ...report,
+      ownerId: activeProject.ownerId,
+      memberEmails: activeProject.memberEmails ?? [],
     };
-
-    const profileName = userProfile?.displayName?.trim() || '';
-    const authName = user.displayName?.trim() || '';
-
-    if (!isGenericOrEmail(profileName) && profileName.toLowerCase() !== emailPrefix) {
-      return profileName;
-    }
-    if (!isGenericOrEmail(authName)) {
-      return authName;
-    }
-    if (!isGenericOrEmail(profileName)) {
-      return profileName;
-    }
-    return 'Valence Member';
-  }, [user, userProfile]);
+    setSavedReports((prev) => [scopedReport, ...prev]);
+    showToast('Saved assurance report snapshot.', 'success');
+    saveReportToCloud(scopedReport, activeProject, actor).catch((e) => console.error(e));
+  };
 
   const userInitials = useMemo(() => {
     const parts = resolvedDisplayName.split(/[\s._-]+/).filter(Boolean);
@@ -676,7 +1068,7 @@ function ValenceApp() {
     );
   }
 
-  // --- Stage 3: Authenticated Clean Workspace ---
+  // --- Stage 3: Authenticated Real-Time Collaborative Workspace ---
   return (
     <div className="min-h-screen bg-[#0B0C0E] text-[#F5F7FA] flex">
       <Sidebar
@@ -707,6 +1099,8 @@ function ValenceApp() {
               activeProjectId={activeProjectId}
               dashboardScope={dashboardScope}
               isOnDashboard={activeSection === 'dashboard'}
+              currentUserId={user.uid}
+              userEmail={user.email || ''}
               disabled={isEvalRunning}
               onSelectProject={(projectId) => handleSelectProject(projectId)}
               onSelectAllProjects={handleSelectAllProjects}
@@ -730,6 +1124,15 @@ function ValenceApp() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {activeProject && (
+              <LivePresenceBar
+                presenceList={projectPresence}
+                currentUserId={user.uid}
+                userRole={activeProjectRole}
+                projectName={activeProject.name}
+              />
+            )}
+
             <button
               type="button"
               onClick={() => setActiveSection('settings')}
@@ -752,7 +1155,7 @@ function ValenceApp() {
           {workspaceLoading ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-[#8E96A5]">
               <Loader2 className="w-5 h-5 animate-spin text-white/70" />
-              <span className="text-[13px]">Loading your workspace...</span>
+              <span className="text-[13px]">Syncing collaborative workspace...</span>
             </div>
           ) : (
             <>
@@ -782,16 +1185,25 @@ function ValenceApp() {
                 <ProjectsView
                   projects={projects}
                   activeProjectId={activeProjectId}
+                  currentUserId={user.uid}
+                  userEmail={user.email || ''}
                   agentVersions={agentVersions}
                   traces={traces}
                   testCases={testCases}
                   evalRuns={evalRuns}
                   evalResults={evalResults}
                   savedReports={savedReports}
-                  userEmail={user.email || ''}
+                  projectActivities={projectActivities}
+                  projectPresence={projectPresence}
                   openNewProjectNonce={newProjectNonce}
+                  openTimelineNonce={openTimelineNonce}
                   onSelectProject={(projectId) => handleSelectProject(projectId, true)}
                   onCreateProject={handleCreateProject}
+                  onUpdateProjectMetadata={handleUpdateProjectMetadata}
+                  onInviteCollaborator={handleInviteCollaborator}
+                  onChangeCollaboratorRole={handleChangeCollaboratorRole}
+                  onRemoveCollaborator={handleRemoveCollaborator}
+                  onRevertActivity={handleRevertActivity}
                   onCreateAgentVersion={handleCreateAgentVersion}
                   onDeleteProjectCascade={handleDeleteProjectCascade}
                   onRunWithVersion={(versionId) => {
@@ -807,7 +1219,8 @@ function ValenceApp() {
                   traces={projectTraces}
                   activeProject={activeProject}
                   activeProjectId={activeProjectId}
-                  ownerId={ownerId}
+                  ownerId={effectiveProjectOwnerId}
+                  canEdit={canEditActiveProject}
                   generatingTests={generatingTests}
                   onImportTraces={handleImportTraces}
                   onGenerateTests={handleGenerateTests}
@@ -821,7 +1234,8 @@ function ValenceApp() {
                   testCases={projectTestCases}
                   activeProject={activeProject}
                   activeProjectId={activeProjectId}
-                  ownerId={ownerId}
+                  ownerId={effectiveProjectOwnerId}
+                  canEdit={canEditActiveProject}
                   onSaveTestCase={handleSaveTestCase}
                   onDeleteTestCase={handleDeleteTestCase}
                   onApproveTestCase={handleApproveTestCase}
@@ -833,7 +1247,8 @@ function ValenceApp() {
                   key={`runner_${activeProjectId}`}
                   activeProject={activeProject}
                   activeProjectId={activeProjectId}
-                  ownerId={ownerId}
+                  ownerId={effectiveProjectOwnerId}
+                  canEdit={canEditActiveProject}
                   agentVersions={projectAgentVersions}
                   testCases={projectTestCases}
                   initialVersionId={runnerInitialVersionId}
@@ -870,13 +1285,14 @@ function ValenceApp() {
                 <ReportsView
                   key={`reports_${activeProjectId}`}
                   project={activeProject}
-                  ownerId={ownerId}
+                  ownerId={effectiveProjectOwnerId}
+                  canEdit={canEditActiveProject}
                   user={user}
                   evalRuns={projectEvalRuns}
                   evalResults={projectEvalResults}
                   savedReports={projectSavedReports}
                   onSaveReport={handleSaveReport}
-                  onNotify={showToast}
+                  onNotify={(msg, tone) => showToast(msg, tone)}
                 />
               )}
 
@@ -940,11 +1356,11 @@ function ValenceApp() {
         onEnsureMobileSidebar={setMobileMenuOpen}
       />
 
-      {/* Non-Blocking Toast Feedback */}
+      {/* Non-Blocking Toast & Real-Time Teammate Change Alert */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 px-4 py-3 rounded-xl text-[13px] font-medium shadow-2xl border backdrop-blur-md sm:max-w-md ${
+          className={`fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 px-4 py-3 rounded-xl text-[13px] font-medium shadow-2xl border backdrop-blur-md sm:max-w-md flex items-center justify-between gap-3 ${
             toast.tone === 'success'
               ? 'bg-[#121C17]/95 border-emerald-500/30 text-emerald-200'
               : toast.tone === 'error'
@@ -952,7 +1368,21 @@ function ValenceApp() {
                 : 'bg-[#181B20]/95 border-white/15 text-white'
           }`}
         >
-          {toast.message}
+          <span className="leading-snug">{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onAction;
+                setToast(null);
+                fn?.();
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.10] hover:bg-white/[0.18] text-[12px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{toast.actionLabel}</span>
+            </button>
+          )}
         </div>
       )}
     </div>

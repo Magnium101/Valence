@@ -24,6 +24,7 @@ interface TestCasesViewProps {
   activeProject: Project | undefined;
   activeProjectId: string;
   ownerId: string;
+  canEdit?: boolean;
   onSaveTestCase: (tc: TestCase, isNew: boolean) => void;
   onDeleteTestCase: (id: string) => void;
   onApproveTestCase: (id: string) => void;
@@ -45,6 +46,7 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
   activeProject,
   activeProjectId,
   ownerId,
+  canEdit = true,
   onSaveTestCase,
   onDeleteTestCase,
   onApproveTestCase,
@@ -126,9 +128,10 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
         </div>
         <button
           type="button"
-          disabled={!activeProjectId}
+          disabled={!activeProjectId || !canEdit}
+          title={canEdit ? 'Create a new test case' : 'View-only access: Editors or the Owner can create test cases'}
           onClick={openNewCase}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>New Test Case</span>
@@ -284,7 +287,7 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1.5">
-                          {tc.status !== 'approved' && (
+                          {canEdit && tc.status !== 'approved' && (
                             <button
                               type="button"
                               title="Approve test case"
@@ -296,20 +299,22 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
                           )}
                           <button
                             type="button"
-                            title="Edit test case"
+                            title={canEdit ? 'Edit test case' : 'Inspect test case'}
                             onClick={() => setEditing({ tc: structuredClone(tc), isNew: false })}
                             className="p-1.5 rounded-md text-[#9BA3B2] hover:text-white hover:bg-white/[0.07] cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            title="Delete test case"
-                            onClick={() => onDeleteTestCase(tc.id)}
-                            className="p-1.5 rounded-md text-[#7E8696] hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              title="Delete test case"
+                              onClick={() => onDeleteTestCase(tc.id)}
+                              className="p-1.5 rounded-md text-[#7E8696] hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -326,6 +331,7 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
         <TestCaseEditorDrawer
           tc={editing.tc}
           isNew={editing.isNew}
+          readOnly={!canEdit}
           onClose={() => setEditing(null)}
           onSave={(updated) => {
             onSaveTestCase(updated, editing.isNew);
@@ -340,17 +346,25 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
 interface EditorProps {
   tc: TestCase;
   isNew: boolean;
+  readOnly?: boolean;
   onClose: () => void;
   onSave: (tc: TestCase) => void;
 }
 
-const TestCaseEditorDrawer: React.FC<EditorProps> = ({ tc, isNew, onClose, onSave }) => {
+const TestCaseEditorDrawer: React.FC<EditorProps> = ({
+  tc,
+  isNew,
+  readOnly = false,
+  onClose,
+  onSave,
+}) => {
   const [form, setForm] = useState<TestCase>(tc);
   const [reqKwText, setReqKwText] = useState(tc.rules.requiredKeywords.join(', '));
   const [forbKwText, setForbKwText] = useState(tc.rules.forbiddenKeywords.join(', '));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     if (!form.name.trim() || !form.inputPrompt.trim()) return;
     onSave({
       ...form,
@@ -378,7 +392,11 @@ const TestCaseEditorDrawer: React.FC<EditorProps> = ({ tc, isNew, onClose, onSav
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
           <h2 className="text-[16px] font-semibold text-white">
-            {isNew ? 'Create Evaluation Test Case' : 'Review & Edit Test Case'}
+            {readOnly
+              ? 'Inspect Test Case (View-Only)'
+              : isNew
+                ? 'Create Evaluation Test Case'
+                : 'Review & Edit Test Case'}
           </h2>
           <button
             type="button"
@@ -564,14 +582,16 @@ const TestCaseEditorDrawer: React.FC<EditorProps> = ({ tc, isNew, onClose, onSav
             onClick={onClose}
             className="px-4 py-2 rounded-lg text-[13px] text-[#9BA3B2] hover:text-white cursor-pointer"
           >
-            Cancel
+            {readOnly ? 'Close' : 'Cancel'}
           </button>
-          <button
-            type="submit"
-            className="px-5 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[13px] font-semibold cursor-pointer"
-          >
-            {isNew ? 'Create Test Case' : 'Save Changes'}
-          </button>
+          {!readOnly && (
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 text-[13px] font-semibold cursor-pointer"
+            >
+              {isNew ? 'Create Test Case' : 'Save Changes'}
+            </button>
+          )}
         </div>
       </form>
     </div>
