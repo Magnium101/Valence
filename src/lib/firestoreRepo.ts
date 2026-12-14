@@ -292,9 +292,21 @@ export function subscribeToUserWorkspace(params: {
   const expectedInitialCount = emailLower ? collectionSpecs.length * 2 : collectionSpecs.length;
   const resolvedStreams = new Set<string>();
   let unsubscribed = false;
+  let initialEmitted = false;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const mergeAndEmit = () => {
-    if (unsubscribed) return;
+  const mergedCache: WorkspaceSnapshot = {
+    projects: [],
+    agentVersions: [],
+    traces: [],
+    testCases: [],
+    evalRuns: [],
+    evalResults: [],
+    reports: [],
+  };
+  const dirtyKeys = new Set<CollectionKey>();
+
+  const recomputeDirty = () => {
     const mergeCol = <T extends { createdAt: string }>(key: CollectionKey): T[] => {
       const merged = new Map<string, T>();
       for (const [id, item] of sharedStores[key].entries()) {
@@ -306,18 +318,45 @@ export function subscribeToUserWorkspace(params: {
       return sortByCreatedDesc(Array.from(merged.values()));
     };
 
-    const snapshot: WorkspaceSnapshot = {
-      projects: mergeCol<Project>('projects'),
-      agentVersions: mergeCol<AgentVersion>('agentVersions'),
-      traces: mergeCol<Trace>('traces'),
-      testCases: mergeCol<TestCase>('testCases'),
-      evalRuns: mergeCol<EvalRun>('evalRuns'),
-      evalResults: mergeCol<EvalResult>('evalResults'),
-      reports: mergeCol<SavedReport>('reports'),
-    };
+    for (const key of dirtyKeys) {
+      if (key === 'projects') mergedCache.projects = mergeCol<Project>('projects');
+      else if (key === 'agentVersions') mergedCache.agentVersions = mergeCol<AgentVersion>('agentVersions');
+      else if (key === 'traces') mergedCache.traces = mergeCol<Trace>('traces');
+      else if (key === 'testCases') mergedCache.testCases = mergeCol<TestCase>('testCases');
+      else if (key === 'evalRuns') mergedCache.evalRuns = mergeCol<EvalRun>('evalRuns');
+      else if (key === 'evalResults') mergedCache.evalResults = mergeCol<EvalResult>('evalResults');
+      else if (key === 'reports') mergedCache.reports = mergeCol<SavedReport>('reports');
+    }
+    dirtyKeys.clear();
+  };
 
+  const emitNow = () => {
+    if (unsubscribed) return;
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
     const isInitialReady = resolvedStreams.size >= expectedInitialCount;
-    onUpdate(snapshot, isInitialReady);
+    // Avoid 14 redundant full-workspace renders before initial hydration finishes
+    if (!isInitialReady && !initialEmitted) return;
+    if (isInitialReady) initialEmitted = true;
+    recomputeDirty();
+    onUpdate({ ...mergedCache }, isInitialReady);
+  };
+
+  const scheduleEmit = (key: CollectionKey) => {
+    if (unsubscribed) return;
+    dirtyKeys.add(key);
+    const isInitialReady = resolvedStreams.size >= expectedInitialCount;
+    if (isInitialReady && !initialEmitted) {
+      emitNow();
+      return;
+    }
+    if (!initialEmitted) return;
+    // Coalesce multi-collection bursts (e.g. evalRun + evalResults or batch reverts) into one render
+    if (flushTimer === null) {
+      flushTimer = setTimeout(emitNow, 24);
+    }
   };
 
   const unsubs: Unsubscribe[] = [];
@@ -339,12 +378,12 @@ export function subscribeToUserWorkspace(params: {
           }
           ownedStores[spec.key] = map;
           resolvedStreams.add(ownedStreamId);
-          mergeAndEmit();
+          scheduleEmit(spec.key);
         },
         (err) => {
           resolvedStreams.add(ownedStreamId);
           onError?.(err);
-          mergeAndEmit();
+          scheduleEmit(spec.key);
         }
       )
     );
@@ -366,12 +405,12 @@ export function subscribeToUserWorkspace(params: {
             }
             sharedStores[spec.key] = map;
             resolvedStreams.add(sharedStreamId);
-            mergeAndEmit();
+            scheduleEmit(spec.key);
           },
           (err) => {
             resolvedStreams.add(sharedStreamId);
             onError?.(err);
-            mergeAndEmit();
+            scheduleEmit(spec.key);
           }
         )
       );
@@ -380,6 +419,10 @@ export function subscribeToUserWorkspace(params: {
 
   return () => {
     unsubscribed = true;
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
     for (const u of unsubs) {
       try {
         u();
@@ -841,51 +884,6 @@ async function fetchLiveProjectAccess(
 function nonEmptyClamped(val: unknown, fallback: string, max: number): string {
   const cleaned = String(val ?? '').trim();
   return clampString(cleaned.length > 0 ? cleaned : fallback, max);
-}
-
-export async function saveTraceToCloud(
-  trace: Trace,
-  project: Project | undefined,
-  actor?: ActivityActor
-): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) return;
-  const id = sanitizeId(trace.id);
-  const path = `traces/${id}`;
-  const liveAccess = await fetchLiveProjectAccess(trace.projectId, project);
-  const projectOwnerId = liveAccess.ownerId;
-  const memberEmails = liveAccess.memberEmails;
-
-  try {
-    await setDoc(doc(db, 'traces', id), {
-      id,
-      projectId: sanitizeId(trace.projectId),
-      ownerId: projectOwnerId,
-      memberEmails,
-      title: nonEmptyClamped(trace.title, 'Imported Conversation', 160),
-      domain: trace.domain,
-      sourceFile: clampString(trace.sourceFile, 160),
-      messages: trace.messages.slice(0, 30),
-      tags: clampStringList(trace.tags, 10),
-      createdAt: serverTimestamp(),
-    });
-
-    if (actor) {
-      await recordProjectActivity({
-        projectId: trace.projectId,
-        actor,
-        actionType: 'create',
-        entityType: 'trace',
-        entityId: id,
-        summary: `Imported conversation trace "${clampString(trace.title, 80)}"`,
-        revertible: true,
-        beforeSnapshot: null,
-        afterSnapshot: { title: trace.title, domain: trace.domain },
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
 }
 
 /**

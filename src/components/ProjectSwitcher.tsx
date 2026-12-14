@@ -95,6 +95,14 @@ export const ProjectSwitcher: React.FC<ProjectSwitcherProps> = ({
     );
   }, [projects, query]);
 
+  const { versionCounts, runCounts } = useMemo(() => {
+    const vMap = new Map<string, number>();
+    const rMap = new Map<string, number>();
+    for (const v of agentVersions) vMap.set(v.projectId, (vMap.get(v.projectId) ?? 0) + 1);
+    for (const r of evalRuns) rMap.set(r.projectId, (rMap.get(r.projectId) ?? 0) + 1);
+    return { versionCounts: vMap, runCounts: rMap };
+  }, [agentVersions, evalRuns]);
+
   if (projects.length === 0) {
     return (
       <button
@@ -223,8 +231,8 @@ export const ProjectSwitcher: React.FC<ProjectSwitcherProps> = ({
                 const isSelected = !showingAll && proj.id === activeProject?.id;
                 const isLastActive = showingAll && proj.id === activeProject?.id;
                 const role = getUserProjectRole(proj, currentUserId, userEmail);
-                const vCount = agentVersions.filter((v) => v.projectId === proj.id).length;
-                const rCount = evalRuns.filter((r) => r.projectId === proj.id).length;
+                const vCount = versionCounts.get(proj.id) ?? 0;
+                const rCount = runCounts.get(proj.id) ?? 0;
 
                 return (
                   <button

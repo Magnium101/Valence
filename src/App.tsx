@@ -3,29 +3,64 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Cloud, History, Loader2, Menu, Search } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingView } from './components/LandingView';
-import { AuthView, type AuthCardMode } from './components/AuthView';
-import { GoogleAccountNoticeModal } from './components/GoogleAccountNoticeModal';
-import { SpotlightTour } from './components/SpotlightTour';
+import type { AuthCardMode } from './components/AuthView';
 import { Sidebar } from './components/Sidebar';
-import { DashboardView } from './components/DashboardView';
-import { ProjectsView } from './components/ProjectsView';
-import { TraceExplorerView } from './components/TraceExplorerView';
-import { TestCasesView } from './components/TestCasesView';
-import { ScenarioRunnerView } from './components/ScenarioRunnerView';
-import { ResultsView } from './components/ResultsView';
-import { ComparisonsView } from './components/ComparisonsView';
-import { ReportsView } from './components/ReportsView';
-import { DocsView, SettingsView } from './components/SettingsAndDocsView';
-import { ResultForensicsDrawer } from './components/ResultForensicsDrawer';
-import { CommandSearchModal } from './components/CommandSearchModal';
 import { ProjectSwitcher } from './components/ProjectSwitcher';
 import { LivePresenceBar } from './components/LivePresenceBar';
 import { RateLimitBanner } from './components/RateLimitBanner';
+
+const AuthView = lazy(() => import('./components/AuthView').then((m) => ({ default: m.AuthView })));
+const GoogleAccountNoticeModal = lazy(() =>
+  import('./components/GoogleAccountNoticeModal').then((m) => ({
+    default: m.GoogleAccountNoticeModal,
+  }))
+);
+const SpotlightTour = lazy(() =>
+  import('./components/SpotlightTour').then((m) => ({ default: m.SpotlightTour }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const ProjectsView = lazy(() =>
+  import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView }))
+);
+const TraceExplorerView = lazy(() =>
+  import('./components/TraceExplorerView').then((m) => ({ default: m.TraceExplorerView }))
+);
+const TestCasesView = lazy(() =>
+  import('./components/TestCasesView').then((m) => ({ default: m.TestCasesView }))
+);
+const ScenarioRunnerView = lazy(() =>
+  import('./components/ScenarioRunnerView').then((m) => ({ default: m.ScenarioRunnerView }))
+);
+const ResultsView = lazy(() =>
+  import('./components/ResultsView').then((m) => ({ default: m.ResultsView }))
+);
+const ComparisonsView = lazy(() =>
+  import('./components/ComparisonsView').then((m) => ({ default: m.ComparisonsView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsAndDocsView').then((m) => ({ default: m.SettingsView }))
+);
+const DocsView = lazy(() =>
+  import('./components/SettingsAndDocsView').then((m) => ({ default: m.DocsView }))
+);
+const ResultForensicsDrawer = lazy(() =>
+  import('./components/ResultForensicsDrawer').then((m) => ({
+    default: m.ResultForensicsDrawer,
+  }))
+);
+const CommandSearchModal = lazy(() =>
+  import('./components/CommandSearchModal').then((m) => ({ default: m.CommandSearchModal }))
+);
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
 import { auth, signOutUser, updateAuthDisplayName } from './lib/firebase';
 import {
@@ -1091,11 +1126,22 @@ function ValenceApp() {
     }
 
     return (
-      <AuthView
-        initialMode={authInitialMode}
-        onBackToLanding={() => setEntryScreen('landing')}
-        onAuthenticated={handleAuthenticatedFromCard}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#090A0D] flex flex-col items-center justify-center gap-4 text-[#9BA3B2]">
+            <div className="font-luxury text-[36px] font-semibold text-white tracking-[0.04em]">
+              Valence
+            </div>
+            <Loader2 className="w-5 h-5 animate-spin text-white/60" />
+          </div>
+        }
+      >
+        <AuthView
+          initialMode={authInitialMode}
+          onBackToLanding={() => setEntryScreen('landing')}
+          onAuthenticated={handleAuthenticatedFromCard}
+        />
+      </Suspense>
     );
   }
 
@@ -1161,6 +1207,11 @@ function ValenceApp() {
                 currentUserId={user.uid}
                 userRole={activeProjectRole}
                 projectName={activeProject.name}
+                revertibleCount={projectActivities.filter((a) => a.revertible && !a.reverted).length}
+                onOpenTimeline={() => {
+                  setActiveSection('projects');
+                  setOpenTimelineNonce((n) => n + 1);
+                }}
               />
             )}
 
@@ -1189,7 +1240,13 @@ function ValenceApp() {
               <span className="text-[13px]">Syncing collaborative workspace...</span>
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="py-24 flex items-center justify-center text-[#8E96A5]">
+                  <Loader2 className="w-5 h-5 animate-spin text-white/60" />
+                </div>
+              }
+            >
               {activeSection === 'dashboard' && (
                 <DashboardView
                   projects={projects}
@@ -1342,50 +1399,57 @@ function ValenceApp() {
               )}
 
               {activeSection === 'docs' && <DocsView />}
-            </>
+            </Suspense>
           )}
         </main>
       </div>
 
-      {/* Forensic Result Inspector Side Drawer */}
-      <ResultForensicsDrawer
-        result={inspectedResult}
-        onClose={() => setInspectedResult(null)}
-      />
+      {/* Lazy-Mounted Workspace Modals & Drawers */}
+      <Suspense fallback={null}>
+        {inspectedResult && (
+          <ResultForensicsDrawer
+            result={inspectedResult}
+            onClose={() => setInspectedResult(null)}
+          />
+        )}
 
-      {/* Global Cmd+K Search Modal */}
-      <CommandSearchModal
-        open={searchModalOpen}
-        onClose={() => setSearchModalOpen(false)}
-        projects={projects}
-        traces={traces}
-        testCases={testCases}
-        evalRuns={evalRuns}
-        onJumpToSection={setActiveSection}
-        onJumpToProject={(projectId) => handleSelectProject(projectId, true)}
-        onJumpToRun={(runId, projectId) => {
-          if (projectId && projectId !== activeProjectId) {
-            handleSelectProject(projectId, true);
-          }
-          setSelectedRunId(runId);
-          setActiveSection('results');
-        }}
-      />
+        {searchModalOpen && (
+          <CommandSearchModal
+            open={searchModalOpen}
+            onClose={() => setSearchModalOpen(false)}
+            projects={projects}
+            traces={traces}
+            testCases={testCases}
+            evalRuns={evalRuns}
+            onJumpToSection={setActiveSection}
+            onJumpToProject={(projectId) => handleSelectProject(projectId, true)}
+            onJumpToRun={(runId, projectId) => {
+              if (projectId && projectId !== activeProjectId) {
+                handleSelectProject(projectId, true);
+              }
+              setSelectedRunId(runId);
+              setActiveSection('results');
+            }}
+          />
+        )}
 
-      {/* First-Time Google Sign-In Policy Notice Modal */}
-      <GoogleAccountNoticeModal
-        open={showGoogleNotice}
-        email={googleNoticeEmail}
-        onContinue={handleDismissGoogleNotice}
-      />
+        {showGoogleNotice && (
+          <GoogleAccountNoticeModal
+            open={showGoogleNotice}
+            email={googleNoticeEmail}
+            onContinue={handleDismissGoogleNotice}
+          />
+        )}
 
-      {/* 5-Step Spotlight-Dimmed Onboarding Tour */}
-      <SpotlightTour
-        open={tourOpen && !showGoogleNotice && !workspaceLoading}
-        onComplete={handleFinishOrSkipTour}
-        onSkip={handleFinishOrSkipTour}
-        onEnsureMobileSidebar={setMobileMenuOpen}
-      />
+        {tourOpen && !showGoogleNotice && !workspaceLoading && (
+          <SpotlightTour
+            open={tourOpen && !showGoogleNotice && !workspaceLoading}
+            onComplete={handleFinishOrSkipTour}
+            onSkip={handleFinishOrSkipTour}
+            onEnsureMobileSidebar={setMobileMenuOpen}
+          />
+        )}
+      </Suspense>
 
       {/* Non-Blocking Toast & Real-Time Teammate Change Alert */}
       {toast && (

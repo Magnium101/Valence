@@ -13,7 +13,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -73,21 +73,6 @@ export function handleFirestoreError(
   console.error('Cloud sync error:', JSON.stringify(errInfo));
   throw new Error('Unable to sync your changes right now. Please try again.');
 }
-
-export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Cloud workspace appears offline.');
-      return false;
-    }
-    return true;
-  }
-}
-
-testConnection();
 
 export async function signInWithGoogle(): Promise<{ user: User; isNewUser: boolean }> {
   const result = await signInWithPopup(auth, googleProvider);

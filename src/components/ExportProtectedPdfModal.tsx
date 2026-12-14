@@ -15,10 +15,7 @@ import {
   userHasPasswordProvider,
   verifyCurrentLoginPassword,
 } from '../lib/firebase';
-import {
-  exportProtectedPdfReport,
-  type ProtectedPdfPayload,
-} from '../lib/protectedPdfReport';
+import type { ProtectedPdfPayload } from '../lib/protectedPdfReport';
 
 interface ExportProtectedPdfModalProps {
   open: boolean;
@@ -85,6 +82,7 @@ export const ExportProtectedPdfModal: React.FC<ExportProtectedPdfModalProps> = (
         await verifyCurrentLoginPassword(password);
       }
 
+      const { exportProtectedPdfReport } = await import('../lib/protectedPdfReport');
       const filename = exportProtectedPdfReport(payload, password);
       // Immediately scrub sensitive input from state
       setPassword('');

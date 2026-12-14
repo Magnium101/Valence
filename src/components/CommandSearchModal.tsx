@@ -49,6 +49,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   }, [open]);
 
   const matches = useMemo(() => {
+    if (!open) return [];
     const q = query.trim().toLowerCase();
     const projectNameMap = new Map(projects.map((p) => [p.id, p.name]));
     const list: {

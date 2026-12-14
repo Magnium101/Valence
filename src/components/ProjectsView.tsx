@@ -158,8 +158,40 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
   const selectedVersion =
     projectVersions.find((v) => v.id === selectedVersionId) ?? projectVersions[0];
-  const versionRuns = evalRuns.filter((r) => r.agentVersionId === selectedVersion?.id);
-  const revertibleCount = projectActivities.filter((a) => a.revertible && !a.reverted).length;
+  const versionRuns = useMemo(
+    () => evalRuns.filter((r) => r.agentVersionId === selectedVersion?.id),
+    [evalRuns, selectedVersion?.id]
+  );
+  const revertibleCount = useMemo(
+    () => projectActivities.filter((a) => a.revertible && !a.reverted).length,
+    [projectActivities]
+  );
+
+  const versionCountByProject = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const v of agentVersions) {
+      map.set(v.projectId, (map.get(v.projectId) ?? 0) + 1);
+    }
+    return map;
+  }, [agentVersions]);
+
+  const runCountByProject = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of evalRuns) {
+      map.set(r.projectId, (map.get(r.projectId) ?? 0) + 1);
+    }
+    return map;
+  }, [evalRuns]);
+
+  const latestRunByVersion = useMemo(() => {
+    const map = new Map<string, EvalRun>();
+    for (const r of evalRuns) {
+      if (!map.has(r.agentVersionId)) {
+        map.set(r.agentVersionId, r);
+      }
+    }
+    return map;
+  }, [evalRuns]);
 
   const openEditMetadata = () => {
     if (!activeProject || !canEdit) return;
@@ -345,8 +377,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   const isSelected = p.id === activeProject?.id;
                   const role = getUserProjectRole(p, currentUserId, userEmail);
                   const memberCount = (p.memberEmails?.length ?? 0) + 1;
-                  const vCount = agentVersions.filter((v) => v.projectId === p.id).length;
-                  const rCount = evalRuns.filter((r) => r.projectId === p.id).length;
+                  const vCount = versionCountByProject.get(p.id) ?? 0;
+                  const rCount = runCountByProject.get(p.id) ?? 0;
                   return (
                     <button
                       key={p.id}
@@ -363,8 +395,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-[14px] font-semibold text-white truncate">{p.name}</div>
                         {isSelected && (
-                          <span className="text-[11px] font-medium text-emerald-400 shrink-0">
-                            Active
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300 shrink-0">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]"
+                              aria-hidden="true"
+                            />
+                            <span>Active</span>
                           </span>
                         )}
                       </div>
@@ -420,7 +456,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               <div className="divide-y divide-white/[0.05]">
                 {projectVersions.map((v) => {
                   const active = v.id === selectedVersion?.id;
-                  const latestForVer = evalRuns.find((r) => r.agentVersionId === v.id);
+                  const latestForVer = latestRunByVersion.get(v.id);
                   return (
                     <button
                       key={v.id}
@@ -541,12 +577,23 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         {activeProject.description}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setTimelineOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.09] text-[12px] font-medium text-[#E5E8EE] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <History className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Timeline</span>
+                        <span className="font-mono tabular-nums text-[11px] text-emerald-400">
+                          {revertibleCount}/{MAX_REVERTIBLE_CHANGES}
+                        </span>
+                      </button>
                       {canEdit && (
                         <button
                           type="button"
                           onClick={openEditMetadata}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.09] text-[12px] text-[#E5E8EE] transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.09] text-[12px] text-[#E5E8EE] transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                           <span>Edit Details</span>

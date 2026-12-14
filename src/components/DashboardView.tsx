@@ -121,8 +121,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const latestRun = sortedRuns[0];
   const previousRun = sortedRuns[1];
 
-  const projectNameById = (id: string) =>
-    projects.find((p) => p.id === id)?.name ?? 'Project Workspace';
+  const projectNameMap = useMemo(
+    () => new Map(projects.map((p) => [p.id, p.name])),
+    [projects]
+  );
+  const projectNameById = (id: string) => projectNameMap.get(id) ?? 'Project Workspace';
 
   // Group runs by project for true per-project latest score & regression aggregation in All Projects mode
   const runsByProject = useMemo(() => {
@@ -215,7 +218,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const trendData = useMemo(() => {
     const chron = [...sortedRuns].reverse();
     return chron.map((r) => {
-      const projName = projects.find((p) => p.id === r.projectId)?.name ?? 'Project';
+      const projName = projectNameMap.get(r.projectId) ?? 'Project';
       return {
         label: isAllScope && projects.length > 1
           ? `${projName.slice(0, 10)}${projName.length > 10 ? '…' : ''} · ${r.agentVersionTag}`
@@ -226,7 +229,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         qualityScore: r.overallScore,
       };
     });
-  }, [sortedRuns, isAllScope, projects]);
+  }, [sortedRuns, isAllScope, projects.length, projectNameMap]);
 
   // Sparkline data only renders when >= 2 real runs exist
   const sparkData = useMemo(() => {
