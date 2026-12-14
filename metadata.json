@@ -1,0 +1,6 @@
+{
+  "name": "Valence — Agent Assurance",
+  "description": "AI agent evaluation, trace analysis, LLM-as-a-Judge scoring, and version regression assurance platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

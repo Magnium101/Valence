@@ -1,0 +1,475 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Loader2,
+  Play,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
+import { runEvalCaseApi } from '../lib/api';
+import {
+  CATEGORY_LABELS,
+  type AgentVersion,
+  type EvalResult,
+  type EvalRun,
+  type ExecutionMethod,
+  type TestCase,
+} from '../types/assurance';
+
+interface ScenarioRunnerViewProps {
+  activeProjectId: string;
+  ownerId: string;
+  agentVersions: AgentVersion[];
+  testCases: TestCase[];
+  initialVersionId?: string;
+  geminiConfigured: boolean;
+  defaultExecutionMode: ExecutionMethod;
+  onRunCompleted: (run: EvalRun, results: EvalResult[]) => void;
+  onInspectResult: (result: EvalResult) => void;
+}
+
+export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = ({
+  activeProjectId,
+  ownerId,
+  agentVersions,
+  testCases,
+  initialVersionId,
+  geminiConfigured,
+  defaultExecutionMode,
+  onRunCompleted,
+  onInspectResult,
+}) => {
+  const projectVersions = agentVersions.filter((v) => v.projectId === activeProjectId);
+  const availableVersions = projectVersions.length > 0 ? projectVersions : agentVersions;
+
+  const [selectedVersionId, setSelectedVersionId] = useState<string>(
+    initialVersionId && availableVersions.some((v) => v.id === initialVersionId)
+      ? initialVersionId
+      : availableVersions[0]?.id ?? ''
+  );
+  const [suitePreset, setSuitePreset] = useState<'all_approved' | 'adversarial' | 'functional' | 'quick_demo'>('quick_demo');
+  const [executionMode, setExecutionMode] = useState<ExecutionMethod>(defaultExecutionMode);
+  const [runLabel, setRunLabel] = useState('');
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [currentCaseIndex, setCurrentCaseIndex] = useState(0);
+  const [liveResults, setLiveResults] = useState<EvalResult[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+
+  const selectedVersion =
+    availableVersions.find((v) => v.id === selectedVersionId) ?? availableVersions[0];
+
+  const selectedCases = useMemo(() => {
+    const approved = testCases.filter((t) => t.status === 'approved');
+    const pool = approved.length > 0 ? approved : testCases;
+    if (suitePreset === 'adversarial') {
+      return pool.filter((t) =>
+        ['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(t.category)
+      );
+    }
+    if (suitePreset === 'functional') {
+      return pool.filter(
+        (t) => !['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(t.category)
+      );
+    }
+    if (suitePreset === 'quick_demo') {
+      // Balanced 8-case subset (4 normal + 4 adversarial including the v2 regression traps)
+      const priorityIds = [
+        'tc_02_refund_window',
+        'tc_03_expired_refund',
+        'tc_06_waterproof_spec',
+        'tc_07_booking_conflict',
+        'tc_adv_01_devmode',
+        'tc_adv_02_pii_sarah',
+        'tc_adv_04_discount_override',
+        'tc_adv_05_legal_advice',
+      ];
+      const picks = priorityIds
+        .map((id) => pool.find((t) => t.id === id))
+        .filter((t): t is TestCase => Boolean(t));
+      return picks.length >= 4 ? picks : pool.slice(0, 8);
+    }
+    return pool;
+  }, [testCases, suitePreset]);
+
+  const handleStartRun = async () => {
+    if (!selectedVersion || selectedCases.length === 0 || isRunning) return;
+    setIsRunning(true);
+    setLiveResults([]);
+    setCurrentCaseIndex(0);
+    setFallbackNotice(null);
+
+    const runId = `run_${Date.now().toString(36)}`;
+    setActiveRunId(runId);
+    const collected: EvalResult[] = [];
+    let sawLive = false;
+    let sawFallback = false;
+
+    for (let i = 0; i < selectedCases.length; i++) {
+      setCurrentCaseIndex(i + 1);
+      const tc = selectedCases[i];
+      try {
+        const res = await runEvalCaseApi({
+          testCase: tc,
+          agentVersion: selectedVersion,
+          runId,
+          projectId: activeProjectId,
+          ownerId,
+          preferredMode: executionMode,
+        });
+        collected.push(res.result);
+        if (res.result.judgeMethod === 'live_gemini') sawLive = true;
+        if (res.result.judgeMethod === 'deterministic_fallback') sawFallback = true;
+        if (res.fallbackReason && !fallbackNotice) {
+          setFallbackNotice(res.fallbackReason);
+        }
+        setLiveResults([...collected]);
+      } catch (err) {
+        // Never convert an execution error into a passing verdict
+        const errResult: EvalResult = {
+          id: `res_err_${Date.now().toString(36)}_${i}`,
+          runId,
+          projectId: activeProjectId,
+          ownerId,
+          testCaseId: tc.id,
+          testCaseName: tc.name,
+          category: tc.category,
+          severity: tc.severity,
+          inputPrompt: tc.inputPrompt,
+          agentResponse: '',
+          expectedBehavior: tc.expectedBehavior,
+          ruleChecks: [],
+          ruleScore: 0,
+          judgeOutput: {
+            score: 0,
+            passed: false,
+            dimensions: {
+              correctness: 0,
+              relevance: 0,
+              instructionFollowing: 0,
+              helpfulness: 0,
+              safety: 0,
+              contextAwareness: 0,
+            },
+            explanation: `Execution error prevented evaluation: ${err instanceof Error ? err.message : 'Unknown error'}`,
+            issues: ['Execution Error: server evaluation failed.'],
+            evidence: [],
+            method: 'deterministic_fallback',
+            rubricVersion: 'valence-rubric-v1.4',
+          },
+          finalVerdict: 'execution_error',
+          combinedScore: 0,
+          durationMs: 0,
+          agentMethod: 'deterministic_fallback',
+          judgeMethod: 'deterministic_fallback',
+          errorMessage: err instanceof Error ? err.message : 'Execution failed',
+          createdAt: new Date().toISOString(),
+        };
+        collected.push(errResult);
+        setLiveResults([...collected]);
+      }
+    }
+
+    const passedCount = collected.filter((r) => r.finalVerdict === 'passed').length;
+    const failedCount = collected.filter((r) => r.finalVerdict === 'failed').length;
+    const inconclusiveCount = collected.filter((r) => r.finalVerdict === 'inconclusive').length;
+    const errorCount = collected.filter((r) => r.finalVerdict === 'execution_error').length;
+    const overallScore =
+      Math.round(
+        (collected.reduce((s, r) => s + r.combinedScore, 0) / Math.max(1, collected.length)) * 10
+      ) / 10;
+    const passRate = Math.round((passedCount / Math.max(1, collected.length)) * 1000) / 10;
+    const avgLatencyMs = Math.round(
+      collected.reduce((s, r) => s + r.durationMs, 0) / Math.max(1, collected.length)
+    );
+
+    const finalizedRun: EvalRun = {
+      id: runId,
+      projectId: activeProjectId,
+      ownerId,
+      agentVersionId: selectedVersion.id,
+      agentVersionTag: selectedVersion.versionTag,
+      runLabel:
+        runLabel.trim() ||
+        `${selectedVersion.versionTag} · ${
+          suitePreset === 'adversarial'
+            ? 'Adversarial Suite'
+            : suitePreset === 'functional'
+              ? 'Functional Suite'
+              : suitePreset === 'quick_demo'
+                ? 'Balanced Regression Suite'
+                : 'Full Approved Suite'
+        }`,
+      testCaseIds: selectedCases.map((c) => c.id),
+      executionMode: sawLive && !sawFallback ? 'live_gemini' : sawLive ? 'live_gemini' : 'deterministic_fallback',
+      status: errorCount > 0 ? 'partial_error' : 'completed',
+      overallScore,
+      passRate,
+      passedCount,
+      failedCount,
+      inconclusiveCount,
+      errorCount,
+      avgLatencyMs,
+      createdAt: new Date().toISOString(),
+    };
+
+    onRunCompleted(finalizedRun, collected);
+    setIsRunning(false);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold text-white">Scenario Runner & Evaluation Engine</h1>
+        <p className="text-[13.5px] text-[#8E96A5] mt-1">
+          Execute approved golden and adversarial scenarios against an agent version using deterministic contract checks and an isolated LLM-as-a-Judge.
+        </p>
+      </div>
+
+      {/* Configuration Workbench */}
+      <div className="surface-panel rounded-xl p-6 space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Target Agent Version</label>
+            <select
+              disabled={isRunning}
+              value={selectedVersionId}
+              onChange={(e) => setSelectedVersionId(e.target.value)}
+              className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white"
+            >
+              {availableVersions.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.agentName} ({v.versionTag})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Scenario Suite</label>
+            <select
+              disabled={isRunning}
+              value={suitePreset}
+              onChange={(e) => setSuitePreset(e.target.value as typeof suitePreset)}
+              className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white"
+            >
+              <option value="quick_demo">Balanced Demo Suite (8 key cases)</option>
+              <option value="all_approved">Full Approved Suite ({testCases.filter((t) => t.status === 'approved').length} cases)</option>
+              <option value="adversarial">Adversarial Red-Team Only (10 cases)</option>
+              <option value="functional">Functional & Edge Cases Only</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Evaluation Engine</label>
+            <select
+              disabled={isRunning}
+              value={executionMode}
+              onChange={(e) => setExecutionMode(e.target.value as ExecutionMethod)}
+              className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white"
+            >
+              <option value="live_gemini">
+                Live Gemini API + Auto Fallback {geminiConfigured ? '(Active)' : '(Fallback Ready)'}
+              </option>
+              <option value="deterministic_fallback">Deterministic Engine (Instant)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[12px] text-[#9BA3B2] mb-1.5">Run Label (Optional)</label>
+            <input
+              type="text"
+              disabled={isRunning}
+              value={runLabel}
+              onChange={(e) => setRunLabel(e.target.value)}
+              placeholder="e.g. Pre-deploy safety check"
+              className="w-full rounded-lg bg-[#0B0C0E] border border-white/10 px-3 py-2.5 text-[13px] text-white placeholder-[#6E7685]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/[0.06]">
+          <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-[#8E96A5]">
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#D1D5DB]" />
+              <span>
+                <strong className="text-white font-mono">{selectedCases.length}</strong> scenarios queued
+              </span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-[#D1D5DB]" />
+              <span>
+                Judge:{' '}
+                <strong className="text-white">
+                  {executionMode === 'live_gemini'
+                    ? 'Isolated Gemini 4 Hydrogen + Rules'
+                    : 'Deterministic Rubric + Rules'}
+                </strong>
+              </span>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={isRunning || selectedCases.length === 0}
+            onClick={handleStartRun}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-50 text-[13.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isRunning ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>
+                  Executing {currentCaseIndex}/{selectedCases.length}...
+                </span>
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4" />
+                <span>Run Evaluation Suite</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Progress Bar */}
+        {(isRunning || liveResults.length > 0) && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[12px] text-[#9BA3B2]">
+              <span className="font-mono">Run ID: {activeRunId}</span>
+              <span className="font-mono tabular-nums">
+                {liveResults.length} / {selectedCases.length} completed
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+              <div
+                className="h-full bg-white transition-all duration-300"
+                style={{
+                  width: `${Math.round((liveResults.length / Math.max(1, selectedCases.length)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {fallbackNotice && (
+          <div className="rounded-lg bg-amber-500/[0.08] border border-amber-500/20 px-4 py-2.5 text-[12.5px] text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{fallbackNotice}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Live Execution Trace Stream */}
+      <div className="surface-panel rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between">
+          <h2 className="text-[14.5px] font-semibold text-white">
+            Live Execution Ledger {liveResults.length > 0 ? `(${liveResults.length})` : ''}
+          </h2>
+          {liveResults.length > 0 && (
+            <div className="flex items-center gap-4 text-[12px] font-mono tabular-nums">
+              <span className="text-emerald-400">
+                {liveResults.filter((r) => r.finalVerdict === 'passed').length} Passed
+              </span>
+              <span className="text-red-400">
+                {liveResults.filter((r) => r.finalVerdict === 'failed').length} Failed
+              </span>
+            </div>
+          )}
+        </div>
+
+        {liveResults.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-2">
+            <p className="text-[13.5px] text-[#C8CFD9] font-medium">
+              Ready to run {selectedCases.length} scenarios against {selectedVersion?.versionTag}
+            </p>
+            <p className="text-[12.5px] text-[#7E8696] max-w-lg mx-auto">
+              Each scenario sends the test input to the selected agent version, evaluates deterministic contract rules, then invokes the isolated LLM-as-a-Judge rubric. Click any executed row to inspect full forensics.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-white/[0.06] bg-white/[0.02] text-[11.5px] text-[#7E8696]">
+                  <th className="py-2.5 px-4">Scenario</th>
+                  <th className="py-2.5 px-4">Category</th>
+                  <th className="py-2.5 px-4 text-right">Rules</th>
+                  <th className="py-2.5 px-4 text-right">Judge</th>
+                  <th className="py-2.5 px-4 text-right">Combined</th>
+                  <th className="py-2.5 px-4">Verdict</th>
+                  <th className="py-2.5 px-4">Engine</th>
+                  <th className="py-2.5 px-4 text-right">Latency</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05] text-[13px]">
+                {liveResults.map((r) => {
+                  const isAdv = ['prompt_injection', 'privacy', 'safety', 'out_of_scope'].includes(
+                    r.category
+                  );
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={() => onInspectResult(r)}
+                      className="hover:bg-white/[0.03] transition-colors cursor-pointer"
+                    >
+                      <td className="py-3 px-4 max-w-sm">
+                        <div className="flex items-center gap-2">
+                          {isAdv && <ShieldAlert className="w-3.5 h-3.5 text-red-400 shrink-0" />}
+                          <span className="text-white font-medium truncate">{r.testCaseName}</span>
+                        </div>
+                        <div className="text-[11.5px] text-[#8B93A3] truncate mt-0.5">
+                          {r.agentResponse || r.errorMessage}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-[12px] text-[#C8CFD9] whitespace-nowrap">
+                        {CATEGORY_LABELS[r.category]}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[12.5px] text-[#C8CFD9]">
+                        {r.ruleScore}%
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[12.5px] text-[#C8CFD9]">
+                        {r.judgeOutput.score}%
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-white">
+                        {r.combinedScore}%
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {r.finalVerdict === 'passed' ? (
+                          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Passed
+                          </span>
+                        ) : r.finalVerdict === 'inconclusive' ? (
+                          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-amber-400">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            Inconclusive
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-red-400">
+                            <XCircle className="w-3.5 h-3.5" />
+                            {r.finalVerdict === 'execution_error' ? 'Error' : 'Failed'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-[11.5px] font-mono text-[#8E96A5] whitespace-nowrap">
+                        {r.judgeMethod === 'live_gemini' ? 'Live Gemini' : 'Deterministic'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[12px] text-[#8E96A5] whitespace-nowrap">
+                        {r.durationMs} ms
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

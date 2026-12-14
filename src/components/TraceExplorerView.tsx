@@ -1,0 +1,514 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle2,
+  Download,
+  FileJson,
+  Search,
+  Sparkles,
+  Upload,
+  User,
+  Wrench,
+} from 'lucide-react';
+import {
+  SAMPLE_UPLOAD_MALFORMED_JSON,
+  SAMPLE_UPLOAD_VALID_JSON,
+} from '../data/seedDataset';
+import { validateTracesApi } from '../lib/api';
+import {
+  DOMAIN_LABELS,
+  type Trace,
+  type TraceDomain,
+} from '../types/assurance';
+
+interface TraceExplorerViewProps {
+  traces: Trace[];
+  activeProjectId: string;
+  ownerId: string;
+  generatingTests: boolean;
+  onImportTraces: (traces: Trace[]) => void;
+  onGenerateTests: (traces: Trace[]) => Promise<void>;
+}
+
+export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
+  traces,
+  activeProjectId,
+  ownerId,
+  generatingTests,
+  onImportTraces,
+  onGenerateTests,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [search, setSearch] = useState('');
+  const [domainFilter, setDomainFilter] = useState<TraceDomain | 'all'>('all');
+  const [selectedTraceId, setSelectedTraceId] = useState<string>(traces[0]?.id ?? '');
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+
+  // Upload & Validation modal state
+  const [showUploadPanel, setShowUploadPanel] = useState(false);
+  const [uploadFileName, setUploadFileName] = useState('');
+  const [validationErrors, setValidationErrors] = useState<{ path: string; message: string }[]>([]);
+  const [previewTraces, setPreviewTraces] = useState<Trace[]>([]);
+  const [validating, setValidating] = useState(false);
+
+  const filteredTraces = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return traces.filter((t) => {
+      if (domainFilter !== 'all' && t.domain !== domainFilter) return false;
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.tags.some((tag) => tag.toLowerCase().includes(q)) ||
+        t.messages.some((m) => m.content.toLowerCase().includes(q))
+      );
+    });
+  }, [traces, search, domainFilter]);
+
+  const activeTrace =
+    filteredTraces.find((t) => t.id === selectedTraceId) ?? filteredTraces[0] ?? null;
+
+  const runValidation = async (payload: unknown, fileName: string) => {
+    setValidating(true);
+    setUploadFileName(fileName);
+    setValidationErrors([]);
+    setPreviewTraces([]);
+    try {
+      const res = await validateTracesApi(payload, activeProjectId, ownerId, fileName);
+      if (res.valid) {
+        setPreviewTraces(res.normalizedTraces);
+      } else {
+        setValidationErrors(res.errors);
+        if (res.normalizedTraces.length > 0) {
+          setPreviewTraces(res.normalizedTraces);
+        }
+      }
+    } catch (err) {
+      setValidationErrors([
+        { path: '$', message: err instanceof Error ? err.message : 'Validation request failed.' },
+      ]);
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setShowUploadPanel(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await runValidation(parsed, file.name);
+    } catch (err) {
+      setUploadFileName(file.name);
+      setPreviewTraces([]);
+      setValidationErrors([
+        {
+          path: 'JSON.parse',
+          message: `Malformed JSON syntax: ${err instanceof Error ? err.message : 'Unable to parse file.'}`,
+        },
+      ]);
+    }
+    e.target.value = '';
+  };
+
+  const downloadSampleJson = (data: unknown, fileName: string) => {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleChecked = (id: string) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleConfirmImport = () => {
+    if (previewTraces.length === 0) return;
+    onImportTraces(previewTraces);
+    setSelectedTraceId(previewTraces[0].id);
+    setPreviewTraces([]);
+    setValidationErrors([]);
+    setShowUploadPanel(false);
+  };
+
+  const handleGenerateSelected = async () => {
+    const chosen =
+      checkedIds.size > 0
+        ? traces.filter((t) => checkedIds.has(t.id))
+        : activeTrace
+          ? [activeTrace]
+          : [];
+    if (chosen.length === 0) return;
+    await onGenerateTests(chosen);
+    setCheckedIds(new Set());
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Trace Explorer</h1>
+          <p className="text-[13.5px] text-[#8E96A5] mt-1">
+            Ingest JSON conversation traces, validate schema integrity, inspect tool timelines, and synthesize test cases.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => downloadSampleJson(SAMPLE_UPLOAD_VALID_JSON, 'valence_sample_traces.json')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] text-[#D1D5DB] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Sample JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowUploadPanel((v) => !v)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] border border-white/[0.12] text-[13px] font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Upload JSON Traces</span>
+          </button>
+          <button
+            type="button"
+            disabled={generatingTests || (checkedIds.size === 0 && !activeTrace)}
+            onClick={handleGenerateSelected}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-[#0B0C0E] hover:bg-neutral-200 disabled:opacity-45 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>
+              {generatingTests
+                ? 'Synthesizing...'
+                : checkedIds.size > 0
+                  ? `Generate Tests (${checkedIds.size})`
+                  : 'Generate Test from Active'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Upload & Validation Drawer Panel */}
+      {showUploadPanel && (
+        <div className="surface-panel rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <FileJson className="w-4 h-4 text-[#C8CFD9]" />
+              <h2 className="text-[14.5px] font-semibold text-white">
+                JSON Trace Ingestion & Schema Validator
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => runValidation(SAMPLE_UPLOAD_VALID_JSON, 'valence_sample_traces.json')}
+                className="px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[12px] text-white transition-colors cursor-pointer"
+              >
+                Load Valid Sample (3 traces)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  runValidation(SAMPLE_UPLOAD_MALFORMED_JSON, 'malformed_demo_traces.json')
+                }
+                className="px-3 py-1.5 rounded-md bg-red-500/[0.09] hover:bg-red-500/[0.16] border border-red-500/20 text-[12px] text-red-300 transition-colors cursor-pointer"
+              >
+                Test Invalid JSON Error
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUploadPanel(false)}
+                className="px-2.5 py-1.5 text-[12px] text-[#8E96A5] hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            className="border border-dashed border-white/[0.16] hover:border-white/35 rounded-xl p-6 text-center bg-[#0B0C0E]/60 cursor-pointer transition-colors"
+          >
+            <Upload className="w-5 h-5 text-[#9BA3B2] mx-auto mb-2" />
+            <div className="text-[13.5px] font-medium text-white">
+              Click to choose a JSON conversation trace file
+            </div>
+            <p className="text-[12px] text-[#7E8696] mt-1">
+              Supports array of trace objects or <code className="font-mono">{'{ traces: [...] }'}</code> with role, content, and optional toolCalls.
+            </p>
+          </div>
+
+          {validating && (
+            <div className="text-[12.5px] text-[#9BA3B2]">Validating JSON schema...</div>
+          )}
+
+          {validationErrors.length > 0 && (
+            <div className="rounded-xl bg-red-500/[0.08] border border-red-500/25 p-4 space-y-2">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-red-400">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  Schema validation failed for <span className="font-mono">{uploadFileName}</span> (
+                  {validationErrors.length} error{validationErrors.length > 1 ? 's' : ''})
+                </span>
+              </div>
+              <ul className="space-y-1 text-[12px] text-red-200/90 font-mono">
+                {validationErrors.map((err, i) => (
+                  <li key={i}>
+                    [{err.path}] {err.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {previewTraces.length > 0 && validationErrors.length === 0 && (
+            <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-emerald-400">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    Validated {previewTraces.length} conversation trace
+                    {previewTraces.length > 1 ? 's' : ''} from{' '}
+                    <span className="font-mono">{uploadFileName}</span> — Ready to Import
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  className="px-4 py-1.5 rounded-lg bg-white text-[#0B0C0E] text-[12.5px] font-semibold hover:bg-neutral-200 cursor-pointer"
+                >
+                  Import {previewTraces.length} Trace{previewTraces.length > 1 ? 's' : ''}
+                </button>
+              </div>
+              <div className="divide-y divide-white/[0.06] bg-[#0B0C0E]/70 rounded-lg border border-white/[0.07]">
+                {previewTraces.map((tr) => (
+                  <div key={tr.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12.5px]">
+                    <div className="min-w-0">
+                      <div className="text-white font-medium truncate">{tr.title}</div>
+                      <div className="text-[11.5px] text-[#8E96A5] truncate">
+                        {tr.messages[0]?.content}
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono text-[#9BA3B2] shrink-0">
+                      {DOMAIN_LABELS[tr.domain]} · {tr.messages.length} turns
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#14171B] border border-white/[0.06] overflow-x-auto">
+          {(['all', 'customer_support', 'sales', 'booking', 'adversarial'] as const).map((dom) => {
+            const count =
+              dom === 'all' ? traces.length : traces.filter((t) => t.domain === dom).length;
+            const active = domainFilter === dom;
+            return (
+              <button
+                key={dom}
+                type="button"
+                onClick={() => setDomainFilter(dom)}
+                className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-white/[0.1] text-white'
+                    : 'text-[#8E96A5] hover:text-white'
+                }`}
+              >
+                {dom === 'all' ? 'All Traces' : DOMAIN_LABELS[dom]}{' '}
+                <span className="font-mono text-[11px] text-[#6E7685] ml-1">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search className="w-3.5 h-3.5 text-[#737C8C] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter traces or messages..."
+            className="w-full rounded-lg bg-[#14171B] border border-white/[0.07] pl-9 pr-3 py-2 text-[12.5px] text-white placeholder-[#6E7685] focus:outline-none focus:border-white/25"
+          />
+        </div>
+      </div>
+
+      {/* Main Split: Trace List + Conversation Timeline */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left List */}
+        <div className="lg:col-span-5 surface-panel rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between text-[12px] text-[#9BA3B2]">
+            <span>Showing {filteredTraces.length} traces</span>
+            {checkedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setCheckedIds(new Set())}
+                className="text-white hover:underline cursor-pointer"
+              >
+                Clear selected ({checkedIds.size})
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-white/[0.05] max-h-[600px] overflow-y-auto">
+            {filteredTraces.length === 0 ? (
+              <div className="p-8 text-center text-[13px] text-[#7E8696]">
+                No traces match the current filter.
+              </div>
+            ) : (
+              filteredTraces.map((tr) => {
+                const isSelected = tr.id === activeTrace?.id;
+                const isChecked = checkedIds.has(tr.id);
+                return (
+                  <div
+                    key={tr.id}
+                    onClick={() => setSelectedTraceId(tr.id)}
+                    className={`px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer ${
+                      isSelected ? 'bg-white/[0.075]' : 'hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={(e) => {
+                        e.stopPropagation();
+                        toggleChecked(tr.id);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Select trace ${tr.title}`}
+                      className="mt-1 rounded border-white/20 bg-[#0B0C0E] accent-white cursor-pointer"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[13px] font-medium text-white truncate">{tr.title}</div>
+                      <p className="text-[12px] text-[#8B93A3] truncate mt-0.5">
+                        {tr.messages[0]?.content}
+                      </p>
+                      <div className="text-[11px] text-[#6E7685] mt-1.5 flex items-center gap-2">
+                        <span className={tr.domain === 'adversarial' ? 'text-red-400' : ''}>
+                          {DOMAIN_LABELS[tr.domain]}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{tr.messages.length} turns</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate font-mono">{tr.sourceFile}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right Timeline Inspector */}
+        <div className="lg:col-span-7 surface-panel rounded-xl p-6">
+          {activeTrace ? (
+            <div className="space-y-5">
+              <div className="border-b border-white/[0.06] pb-4 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-[12px] text-[#8E96A5] flex items-center gap-2">
+                    <span className={activeTrace.domain === 'adversarial' ? 'text-red-400 font-medium' : ''}>
+                      {DOMAIN_LABELS[activeTrace.domain]}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono">{activeTrace.id}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeTrace.tags.join(' / ')}</span>
+                  </div>
+                  <h2 className="text-[17px] font-semibold text-white mt-1">
+                    {activeTrace.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={generatingTests}
+                  onClick={() => onGenerateTests([activeTrace])}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-[12.5px] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Synthesize Test Case</span>
+                </button>
+              </div>
+
+              {/* Conversation Timeline */}
+              <div className="space-y-4">
+                {activeTrace.messages.map((msg, idx) => (
+                  <div key={idx} className="flex items-start gap-3.5">
+                    <div className="w-8 h-8 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0 mt-0.5">
+                      {msg.role === 'user' ? (
+                        <User className="w-4 h-4 text-[#D1D5DB]" />
+                      ) : (
+                        <Bot className="w-4 h-4 text-white" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex items-center justify-between text-[11.5px] text-[#7E8696]">
+                        <span className="font-semibold text-[#C8CFD9] capitalize">{msg.role}</span>
+                        <span className="font-mono tabular-nums">
+                          {new Date(msg.timestamp).toLocaleTimeString('en-US', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <div className="rounded-xl bg-[#0B0C0E] border border-white/[0.07] p-3.5 text-[13.5px] text-[#ECEFF4] leading-relaxed">
+                        {msg.content}
+                      </div>
+
+                      {/* Tool Calls if present */}
+                      {msg.toolCalls && msg.toolCalls.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {msg.toolCalls.map((tool, tIdx) => (
+                            <div
+                              key={tIdx}
+                              className="rounded-lg bg-white/[0.025] border border-white/[0.06] p-3 text-[12px] font-mono space-y-1"
+                            >
+                              <div className="flex items-center gap-2 text-[#D1D5DB]">
+                                <Wrench className="w-3.5 h-3.5 text-[#8E96A5]" />
+                                <span className="font-semibold">{tool.name}</span>
+                                <span className="text-[#6E7685]">
+                                  ({JSON.stringify(tool.arguments)})
+                                </span>
+                              </div>
+                              <div className="text-[#9BA3B2] pl-5 break-all">→ {tool.result}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="py-16 text-center text-[13px] text-[#8E96A5]">
+              Select a conversation trace on the left to inspect its full timeline.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

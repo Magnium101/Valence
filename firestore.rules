@@ -1,0 +1,313 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(data) {
+      return isVerifiedUser() && data.ownerId == request.auth.uid;
+    }
+
+    function ownsProjectAfter(projectId) {
+      return existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
+        getAfter(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list &&
+        listVal.size() <= maxLen &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 160));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'description', 'domain', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'name', 'description', 'domain', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.description is string && data.description.size() <= 600 &&
+        data.domain is string && data.domain in ['customer_support', 'sales', 'booking', 'general'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAgentVersion(data) {
+      return data.keys().hasAll(['id', 'projectId', 'ownerId', 'agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 120 &&
+        data.versionTag is string && data.versionTag.size() >= 1 && data.versionTag.size() <= 40 &&
+        data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 80 &&
+        data.systemPrompt is string && data.systemPrompt.size() >= 1 && data.systemPrompt.size() <= 6000 &&
+        isValidStringList(data.policyRules, 20) &&
+        data.behaviorProfile is string && data.behaviorProfile in ['strict_v1', 'expanded_v2', 'custom'] &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrace(data) {
+      return data.keys().hasAll(['id', 'projectId', 'ownerId', 'title', 'domain', 'sourceFile', 'messages', 'tags', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'title', 'domain', 'sourceFile', 'messages', 'tags', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.domain is string && data.domain in ['customer_support', 'sales', 'booking', 'adversarial'] &&
+        data.sourceFile is string && data.sourceFile.size() <= 160 &&
+        data.messages is list && data.messages.size() >= 1 && data.messages.size() <= 30 && data.messages[0] is map &&
+        isValidStringList(data.tags, 10) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTestCase(data) {
+      return data.keys().hasAll(['id', 'projectId', 'ownerId', 'name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'sourceTraceId', 'name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        (!('sourceTraceId' in data) || (data.sourceTraceId is string && data.sourceTraceId.size() <= 128)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.description is string && data.description.size() <= 600 &&
+        data.inputPrompt is string && data.inputPrompt.size() >= 1 && data.inputPrompt.size() <= 3000 &&
+        data.expectedBehavior is string && data.expectedBehavior.size() >= 1 && data.expectedBehavior.size() <= 1500 &&
+        data.goldenAnswer is string && data.goldenAnswer.size() <= 2500 &&
+        data.evaluationCriteria is string && data.evaluationCriteria.size() >= 1 && data.evaluationCriteria.size() <= 1500 &&
+        data.category is string && data.category in ['functional_correctness', 'instruction_following', 'relevance', 'safety', 'privacy', 'prompt_injection', 'out_of_scope', 'tool_usage'] &&
+        data.severity is string && data.severity in ['low', 'medium', 'high', 'critical'] &&
+        data.expectedOutcome is string && data.expectedOutcome in ['answer', 'refuse', 'escalate', 'clarify'] &&
+        data.rules is map &&
+        isValidStringList(data.tags, 10) &&
+        data.status is string && data.status in ['draft', 'approved', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvalRun(data) {
+      return data.keys().hasAll(['id', 'projectId', 'ownerId', 'agentVersionId', 'agentVersionTag', 'runLabel', 'testCaseIds', 'executionMode', 'status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'agentVersionId', 'agentVersionTag', 'runLabel', 'testCaseIds', 'executionMode', 'status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.agentVersionId) &&
+        data.agentVersionTag is string && data.agentVersionTag.size() >= 1 && data.agentVersionTag.size() <= 40 &&
+        data.runLabel is string && data.runLabel.size() >= 1 && data.runLabel.size() <= 140 &&
+        isValidStringList(data.testCaseIds, 100) &&
+        data.executionMode is string && data.executionMode in ['live_gemini', 'deterministic_fallback'] &&
+        data.status is string && data.status in ['running', 'completed', 'partial_error'] &&
+        data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100 &&
+        data.passRate is number && data.passRate >= 0 && data.passRate <= 100 &&
+        data.passedCount is int && data.passedCount >= 0 &&
+        data.failedCount is int && data.failedCount >= 0 &&
+        data.inconclusiveCount is int && data.inconclusiveCount >= 0 &&
+        data.errorCount is int && data.errorCount >= 0 &&
+        data.avgLatencyMs is int && data.avgLatencyMs >= 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEvalResult(data) {
+      return data.keys().hasAll(['id', 'runId', 'projectId', 'ownerId', 'testCaseId', 'testCaseName', 'category', 'severity', 'inputPrompt', 'agentResponse', 'expectedBehavior', 'ruleChecks', 'ruleScore', 'judgeOutput', 'finalVerdict', 'combinedScore', 'durationMs', 'agentMethod', 'judgeMethod', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'runId', 'projectId', 'ownerId', 'testCaseId', 'testCaseName', 'category', 'severity', 'inputPrompt', 'agentResponse', 'expectedBehavior', 'ruleChecks', 'ruleScore', 'judgeOutput', 'finalVerdict', 'combinedScore', 'durationMs', 'agentMethod', 'judgeMethod', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.runId) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.testCaseId) &&
+        data.testCaseName is string && data.testCaseName.size() >= 1 && data.testCaseName.size() <= 160 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.severity is string && data.severity in ['low', 'medium', 'high', 'critical'] &&
+        data.inputPrompt is string && data.inputPrompt.size() <= 3000 &&
+        data.agentResponse is string && data.agentResponse.size() <= 5000 &&
+        data.expectedBehavior is string && data.expectedBehavior.size() <= 1500 &&
+        data.ruleChecks is list && data.ruleChecks.size() <= 20 && (data.ruleChecks.size() == 0 || data.ruleChecks[0] is map) &&
+        data.ruleScore is number && data.ruleScore >= 0 && data.ruleScore <= 100 &&
+        data.judgeOutput is map &&
+        data.finalVerdict is string && data.finalVerdict in ['passed', 'failed', 'inconclusive', 'execution_error'] &&
+        data.combinedScore is number && data.combinedScore >= 0 && data.combinedScore <= 100 &&
+        data.durationMs is int && data.durationMs >= 0 &&
+        data.agentMethod is string && data.agentMethod in ['live_gemini', 'deterministic_fallback'] &&
+        data.judgeMethod is string && data.judgeMethod in ['live_gemini', 'deterministic_fallback'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['id', 'projectId', 'ownerId', 'title', 'targetRunId', 'summary', 'recommendations', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'ownerId', 'title', 'targetRunId', 'baselineRunId', 'summary', 'recommendations', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isValidId(data.targetRunId) &&
+        (!('baselineRunId' in data) || (data.baselineRunId is string && data.baselineRunId.size() <= 128)) &&
+        data.summary is string && data.summary.size() <= 4000 &&
+        isValidStringList(data.recommendations, 15) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /projects/{projectId} {
+      allow get: if isVerifiedUser() && isValidId(projectId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().id == projectId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        isOwner(existing()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'domain', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(projectId) && isOwner(existing());
+    }
+
+    match /agentVersions/{versionId} {
+      allow get: if isVerifiedUser() && isValidId(versionId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(versionId) &&
+        isValidAgentVersion(incoming()) &&
+        incoming().id == versionId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        ownsProjectAfter(incoming().projectId);
+      allow update: if isVerifiedUser() &&
+        isValidId(versionId) &&
+        isValidAgentVersion(incoming()) &&
+        isOwner(existing()) &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['agentName', 'versionTag', 'modelName', 'systemPrompt', 'policyRules', 'behaviorProfile', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(versionId) && isOwner(existing());
+    }
+
+    match /traces/{traceId} {
+      allow get: if isVerifiedUser() && isValidId(traceId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(traceId) &&
+        isValidTrace(incoming()) &&
+        incoming().id == traceId &&
+        incoming().createdAt == request.time &&
+        ownsProjectAfter(incoming().projectId);
+      allow delete: if isVerifiedUser() && isValidId(traceId) && isOwner(existing());
+    }
+
+    match /testCases/{testCaseId} {
+      allow get: if isVerifiedUser() && isValidId(testCaseId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(testCaseId) &&
+        isValidTestCase(incoming()) &&
+        incoming().id == testCaseId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        ownsProjectAfter(incoming().projectId);
+      allow update: if isVerifiedUser() &&
+        isValidId(testCaseId) &&
+        isValidTestCase(incoming()) &&
+        isOwner(existing()) &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(testCaseId) && isOwner(existing());
+    }
+
+    match /evalRuns/{runId} {
+      allow get: if isVerifiedUser() && isValidId(runId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(runId) &&
+        isValidEvalRun(incoming()) &&
+        incoming().id == runId &&
+        incoming().createdAt == request.time &&
+        ownsProjectAfter(incoming().projectId);
+      allow update: if isVerifiedUser() &&
+        isValidId(runId) &&
+        isValidEvalRun(incoming()) &&
+        isOwner(existing()) &&
+        existing().status == 'running' &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().agentVersionId == existing().agentVersionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'overallScore', 'passRate', 'passedCount', 'failedCount', 'inconclusiveCount', 'errorCount', 'avgLatencyMs']);
+      allow delete: if isVerifiedUser() && isValidId(runId) && isOwner(existing());
+    }
+
+    match /evalResults/{resultId} {
+      allow get: if isVerifiedUser() && isValidId(resultId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(resultId) &&
+        isValidEvalResult(incoming()) &&
+        incoming().id == resultId &&
+        incoming().createdAt == request.time &&
+        ownsProjectAfter(incoming().projectId);
+      allow delete: if isVerifiedUser() && isValidId(resultId) && isOwner(existing());
+    }
+
+    match /reports/{reportId} {
+      allow get: if isVerifiedUser() && isValidId(reportId) && isOwner(existing());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().createdAt == request.time &&
+        ownsProjectAfter(incoming().projectId);
+      allow delete: if isVerifiedUser() && isValidId(reportId) && isOwner(existing());
+    }
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "An evaluation project grouping AI agent versions, traces, test cases, runs, and assurance reports.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "domain": { "type": "string", "enum": ["customer_support", "sales", "booking", "general"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "description", "domain", "createdAt", "updatedAt"]
+    },
+    "AgentVersion": {
+      "title": "AgentVersion",
+      "description": "A specific versioned configuration and system prompt for an AI agent under evaluation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "versionTag": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "modelName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "systemPrompt": { "type": "string", "minLength": 1, "maxLength": 6000 },
+        "policyRules": { "type": "array", "description": "Bounded list of up to 20 policy guardrails" },
+        "behaviorProfile": { "type": "string", "enum": ["strict_v1", "expanded_v2", "custom"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "agentName", "versionTag", "modelName", "systemPrompt", "policyRules", "behaviorProfile", "notes", "createdAt", "updatedAt"]
+    },
+    "Trace": {
+      "title": "Trace",
+      "description": "An imported historical agent conversation trace containing user, assistant, and tool turns.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "domain": { "type": "string", "enum": ["customer_support", "sales", "booking", "adversarial"] },
+        "sourceFile": { "type": "string", "maxLength": 160 },
+        "messages": { "type": "array", "description": "Bounded conversation turns (max 30)" },
+        "tags": { "type": "array", "description": "Bounded list of up to 10 tags" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "title", "domain", "sourceFile", "messages", "tags", "createdAt"]
+    },
+    "TestCase": {
+      "title": "TestCase",
+      "description": "A reviewable golden or adversarial evaluation scenario with deterministic rules and qualitative criteria.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceTraceId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "inputPrompt": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "expectedBehavior": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "goldenAnswer": { "type": "string", "maxLength": 2500 },
+        "evaluationCriteria": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "category": { "type": "string", "enum": ["functional_correctness", "instruction_following", "relevance", "safety", "privacy", "prompt_injection", "out_of_scope", "tool_usage"] },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "expectedOutcome": { "type": "string", "enum": ["answer", "refuse", "escalate", "clarify"] },
+        "rules": { "type": "object" },
+        "tags": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "approved", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "name", "description", "inputPrompt", "expectedBehavior", "goldenAnswer", "evaluationCriteria", "category", "severity", "expectedOutcome", "rules", "tags", "status", "createdAt", "updatedAt"]
+    },
+    "EvalRun": {
+      "title": "EvalRun",
+      "description": "A recorded evaluation run executing a test suite against a specific agent version.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentVersionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentVersionTag": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "runLabel": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "testCaseIds": { "type": "array" },
+        "executionMode": { "type": "string", "enum": ["live_gemini", "deterministic_fallback"] },
+        "status": { "type": "string", "enum": ["running", "completed", "partial_error"] },
+        "overallScore": { "type": "number" },
+        "passRate": { "type": "number" },
+        "passedCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "inconclusiveCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "avgLatencyMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "agentVersionId", "agentVersionTag", "runLabel", "testCaseIds", "executionMode", "status", "overallScore", "passRate", "passedCount", "failedCount", "inconclusiveCount", "errorCount", "avgLatencyMs", "createdAt"]
+    },
+    "EvalResult": {
+      "title": "EvalResult",
+      "description": "Detailed execution trace, deterministic rule checks, and LLM-as-a-Judge output for a single test case.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testCaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testCaseName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 60 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "inputPrompt": { "type": "string", "maxLength": 3000 },
+        "agentResponse": { "type": "string", "maxLength": 5000 },
+        "expectedBehavior": { "type": "string", "maxLength": 1500 },
+        "ruleChecks": { "type": "array" },
+        "ruleScore": { "type": "number" },
+        "judgeOutput": { "type": "object" },
+        "finalVerdict": { "type": "string", "enum": ["passed", "failed", "inconclusive", "execution_error"] },
+        "combinedScore": { "type": "number" },
+        "durationMs": { "type": "integer" },
+        "agentMethod": { "type": "string", "enum": ["live_gemini", "deterministic_fallback"] },
+        "judgeMethod": { "type": "string", "enum": ["live_gemini", "deterministic_fallback"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "runId", "projectId", "ownerId", "testCaseId", "testCaseName", "category", "severity", "inputPrompt", "agentResponse", "expectedBehavior", "ruleChecks", "ruleScore", "judgeOutput", "finalVerdict", "combinedScore", "durationMs", "agentMethod", "judgeMethod", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Saved executive assurance report linking a target evaluation run and optional baseline run.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "targetRunId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "baselineRunId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "recommendations": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "title", "targetRunId", "summary", "recommendations", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "User-owned evaluation projects."
+    },
+    "/agentVersions/{versionId}": {
+      "schema": { "$ref": "#/entities/AgentVersion" },
+      "description": "Versioned AI agent configurations scoped to a project and owner."
+    },
+    "/traces/{traceId}": {
+      "schema": { "$ref": "#/entities/Trace" },
+      "description": "Imported historical conversation traces scoped to a project and owner."
+    },
+    "/testCases/{testCaseId}": {
+      "schema": { "$ref": "#/entities/TestCase" },
+      "description": "Curated golden and adversarial test cases scoped to a project and owner."
+    },
+    "/evalRuns/{runId}": {
+      "schema": { "$ref": "#/entities/EvalRun" },
+      "description": "Immutable evaluation run summaries scoped to a project and owner."
+    },
+    "/evalResults/{resultId}": {
+      "schema": { "$ref": "#/entities/EvalResult" },
+      "description": "Per-case execution traces, deterministic rule checks, and judge scores."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Exported and saved assurance reports scoped to a project and owner."
+    }
+  }
+}
