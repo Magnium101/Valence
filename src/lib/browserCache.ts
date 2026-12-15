@@ -24,8 +24,6 @@ const L2_MAX_ENTRIES = 220;
 
 const l1Cache = new Map<string, CacheEnvelope>();
 const inflightRequests = new Map<string, Promise<unknown>>();
-const mediaBlobUrls = new Map<string, string>();
-const mediaInflight = new Map<string, Promise<string>>();
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -289,6 +287,9 @@ export async function fetchWithResilientRetry(
   let lastError: unknown = null;
 
   while (attempt <= maxRetries) {
+    if (init?.signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
     try {
       const res = await fetch(input, init);
       if (res.status !== 502 && res.status !== 503 && res.status !== 504) {
@@ -298,6 +299,13 @@ export async function fetchWithResilientRetry(
         return res;
       }
     } catch (err) {
+      if (
+        init?.signal?.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        throw err;
+      }
       lastError = err;
       if (attempt === maxRetries) {
         throw err;
@@ -313,9 +321,28 @@ export async function fetchWithResilientRetry(
   throw lastError instanceof Error ? lastError : new Error('Network request failed.');
 }
 
+const mediaBlobUrls = new Map<string, string>();
+const mediaBlobRefCounts = new Map<string, number>();
+const mediaRevokeTimers = new Map<string, number>();
+const mediaInflight = new Map<string, Promise<string>>();
+
+/**
+ * Returns an already-live local Blob URL synchronously if available (and cancels any pending revoke).
+ */
+export function getReadyMediaBlobUrl(url: string): string | null {
+  const existing = mediaBlobUrls.get(url);
+  if (!existing) return null;
+  const pendingTimer = mediaRevokeTimers.get(url);
+  if (pendingTimer !== undefined) {
+    window.clearTimeout(pendingTimer);
+    mediaRevokeTimers.delete(url);
+  }
+  return existing;
+}
+
 /**
  * Caches a media asset (such as the walkthrough film audio track) inside the browser's
- * persistent Cache Storage API and returns a singleton in-RAM Blob URL.
+ * persistent Cache Storage API and returns a reference-counted in-RAM Blob URL.
  *
  * Seeking an HTMLAudioElement backed by a local Blob URL executes in <2ms in RAM with
  * ZERO HTTP byte-range stalls even under severe network throttling.
@@ -323,11 +350,26 @@ export async function fetchWithResilientRetry(
 export async function getCachedMediaBlobUrl(url: string): Promise<string> {
   if (typeof window === 'undefined') return url;
 
+  const pendingTimer = mediaRevokeTimers.get(url);
+  if (pendingTimer !== undefined) {
+    window.clearTimeout(pendingTimer);
+    mediaRevokeTimers.delete(url);
+  }
+
   const existingBlobUrl = mediaBlobUrls.get(url);
-  if (existingBlobUrl) return existingBlobUrl;
+  if (existingBlobUrl) {
+    mediaBlobRefCounts.set(url, (mediaBlobRefCounts.get(url) ?? 0) + 1);
+    return existingBlobUrl;
+  }
 
   const pending = mediaInflight.get(url);
-  if (pending) return pending;
+  if (pending) {
+    const resolved = await pending;
+    if (resolved.startsWith('blob:') && mediaBlobUrls.get(url) === resolved) {
+      mediaBlobRefCounts.set(url, (mediaBlobRefCounts.get(url) ?? 0) + 1);
+    }
+    return resolved;
+  }
 
   const loader = (async (): Promise<string> => {
     try {
@@ -360,6 +402,7 @@ export async function getCachedMediaBlobUrl(url: string): Promise<string> {
       const blob = await response.blob();
       const blobUrl = URL.createObjectURL(blob);
       mediaBlobUrls.set(url, blobUrl);
+      mediaBlobRefCounts.set(url, (mediaBlobRefCounts.get(url) ?? 0) + 1);
       return blobUrl;
     } catch {
       return url;
@@ -380,22 +423,44 @@ export function prefetchMediaAsset(url: string): void {
   if (typeof window === 'undefined' || mediaBlobUrls.has(url) || mediaInflight.has(url)) {
     return;
   }
-  void getCachedMediaBlobUrl(url);
+  void getCachedMediaBlobUrl(url).then(() => {
+    // Prefetch alone does not hold a permanent consumer lease
+    releaseMediaBlobUrl(url);
+  });
 }
 
 /**
- * Releases the in-RAM Blob URL for a media asset once playback exits.
- * The audio stays persisted on disk inside Cache Storage (`valence-media-v1`) so reopening
- * takes <15ms with zero network transfer while freeing ~4 MB of idle RAM immediately.
+ * Releases one consumer lease on a media Blob URL. Once all active players finish,
+ * revokes the in-RAM Blob URL after a brief grace window (protecting against rapid reopens
+ * or dev StrictMode double-mounts) while keeping the audio cached on disk in Cache Storage.
  */
 export function releaseMediaBlobUrl(url: string): void {
-  const existing = mediaBlobUrls.get(url);
-  if (existing) {
-    try {
-      URL.revokeObjectURL(existing);
-    } catch {
-      // Ignore revoke errors
-    }
-    mediaBlobUrls.delete(url);
+  if (typeof window === 'undefined') return;
+  const currentCount = mediaBlobRefCounts.get(url) ?? 0;
+  const nextCount = Math.max(0, currentCount - 1);
+  mediaBlobRefCounts.set(url, nextCount);
+
+  if (nextCount > 0) return;
+
+  const existingTimer = mediaRevokeTimers.get(url);
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer);
   }
+
+  const timerId = window.setTimeout(() => {
+    mediaRevokeTimers.delete(url);
+    if ((mediaBlobRefCounts.get(url) ?? 0) > 0) return;
+    const blobUrl = mediaBlobUrls.get(url);
+    if (blobUrl) {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+      mediaBlobUrls.delete(url);
+      mediaBlobRefCounts.delete(url);
+    }
+  }, 2500);
+
+  mediaRevokeTimers.set(url, timerId);
 }

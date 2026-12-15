@@ -1,18 +1,21 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Bot,
   CheckCircle2,
   Download,
   FileJson,
   FolderPlus,
   Search,
+  ShieldAlert,
   Sparkles,
   Upload,
   User,
   Wrench,
 } from 'lucide-react';
 import { validateTracesApi } from '../lib/api';
+import { analyzeTraceUploadIntegrity } from '../lib/traceIntegrity';
 import {
   DOMAIN_LABELS,
   type Project,
@@ -53,8 +56,14 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
   const [showUploadPanel, setShowUploadPanel] = useState(false);
   const [uploadFileName, setUploadFileName] = useState('');
   const [validationErrors, setValidationErrors] = useState<{ path: string; message: string }[]>([]);
-  const [previewTraces, setPreviewTraces] = useState<Trace[]>([]);
+  const [validatedCandidates, setValidatedCandidates] = useState<Trace[]>([]);
   const [validating, setValidating] = useState(false);
+
+  // On-demand O(N) duplicate integrity check against active project traces (zero idle RAM/CPU)
+  const integrityReport = useMemo(() => {
+    if (validatedCandidates.length === 0) return null;
+    return analyzeTraceUploadIntegrity(validatedCandidates, traces, uploadFileName);
+  }, [validatedCandidates, traces, uploadFileName]);
 
   const filteredTraces = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -77,15 +86,15 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
     setValidating(true);
     setUploadFileName(fileName);
     setValidationErrors([]);
-    setPreviewTraces([]);
+    setValidatedCandidates([]);
     try {
       const res = await validateTracesApi(payload, activeProjectId, ownerId, fileName);
       if (res.valid) {
-        setPreviewTraces(res.normalizedTraces);
+        setValidatedCandidates(res.normalizedTraces);
       } else {
         setValidationErrors(res.errors);
         if (res.normalizedTraces.length > 0) {
-          setPreviewTraces(res.normalizedTraces);
+          setValidatedCandidates(res.normalizedTraces);
         }
       }
     } catch (err) {
@@ -107,7 +116,7 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
       await runValidation(parsed, file.name);
     } catch (err) {
       setUploadFileName(file.name);
-      setPreviewTraces([]);
+      setValidatedCandidates([]);
       setValidationErrors([
         {
           path: 'JSON.parse',
@@ -128,10 +137,10 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
   };
 
   const handleConfirmImport = () => {
-    if (previewTraces.length === 0) return;
-    onImportTraces(previewTraces);
-    setSelectedTraceId(previewTraces[0].id);
-    setPreviewTraces([]);
+    if (!integrityReport || integrityReport.uniqueTraces.length === 0) return;
+    onImportTraces(integrityReport.uniqueTraces);
+    setSelectedTraceId(integrityReport.uniqueTraces[0].id);
+    setValidatedCandidates([]);
     setValidationErrors([]);
     setShowUploadPanel(false);
   };
@@ -317,14 +326,124 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
             </div>
           )}
 
-          {previewTraces.length > 0 && validationErrors.length === 0 && (
+          {integrityReport && validationErrors.length === 0 && integrityReport.status === 'full_duplicate' && (
+            <div
+              role="alert"
+              className="rounded-xl bg-red-500/[0.08] border border-red-500/25 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ShieldAlert className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[13.5px] font-semibold text-red-300">
+                      Data Integrity Conflict: Duplicate traces already exist in{' '}
+                      <span className="text-white">{activeProject?.name || 'this project'}</span>
+                    </div>
+                    <p className="text-[12px] text-red-200/85 leading-relaxed">
+                      Import blocked to protect dataset integrity. All{' '}
+                      <span className="font-mono tabular-nums font-semibold text-white">
+                        {integrityReport.totalUploaded}
+                      </span>{' '}
+                      trace{integrityReport.totalUploaded === 1 ? '' : 's'} in{' '}
+                      <span className="font-mono text-white">{uploadFileName}</span> already match existing conversation elements in this project
+                      {integrityReport.sameSourceFileDetected
+                        ? ' (same dataset file was previously imported).'
+                        : '.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-[12px] font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Choose Another File
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-white/[0.06] bg-[#0B0C0E]/75 rounded-lg border border-red-500/20">
+                {integrityReport.duplicates.map((dup, idx) => (
+                  <div key={`${dup.candidate.id}_${idx}`} className="px-3.5 py-2.5 space-y-0.5 text-[12px]">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-white font-medium truncate">{dup.candidate.title}</span>
+                      <span className="text-[11px] font-mono text-red-400 shrink-0">
+                        Duplicate · Blocked
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] text-red-200/80">{dup.reason}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {integrityReport && validationErrors.length === 0 && integrityReport.status === 'partial_duplicate' && (
+            <div
+              role="status"
+              className="rounded-xl bg-amber-500/[0.07] border border-amber-500/25 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[13.5px] font-semibold text-amber-200">
+                      Partial Duplicate Detected in{' '}
+                      <span className="font-mono text-white">{uploadFileName}</span>
+                    </div>
+                    <p className="text-[12px] text-amber-100/85 leading-relaxed font-mono tabular-nums">
+                      {integrityReport.uniqueTraces.length} new trace
+                      {integrityReport.uniqueTraces.length === 1 ? '' : 's'} ready ·{' '}
+                      {integrityReport.duplicates.length} duplicate
+                      {integrityReport.duplicates.length === 1 ? '' : 's'} automatically skipped
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  className="px-4 py-1.5 rounded-lg bg-white text-[#0B0C0E] text-[12.5px] font-semibold hover:bg-neutral-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Import {integrityReport.uniqueTraces.length} New Trace
+                  {integrityReport.uniqueTraces.length === 1 ? '' : 's'} (Skip{' '}
+                  {integrityReport.duplicates.length})
+                </button>
+              </div>
+              <div className="max-h-60 overflow-y-auto divide-y divide-white/[0.06] bg-[#0B0C0E]/75 rounded-lg border border-white/[0.08]">
+                {integrityReport.uniqueTraces.map((tr) => (
+                  <div key={tr.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px]">
+                    <div className="min-w-0">
+                      <div className="text-white font-medium truncate">{tr.title}</div>
+                      <div className="text-[11.5px] text-[#8E96A5] truncate">
+                        {tr.messages[0]?.content}
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+                      New · {tr.messages.length} turns
+                    </span>
+                  </div>
+                ))}
+                {integrityReport.duplicates.map((dup, idx) => (
+                  <div key={`${dup.candidate.id}_dup_${idx}`} className="px-3.5 py-2.5 space-y-0.5 text-[12px] opacity-80">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[#C8CFD9] font-medium truncate">{dup.candidate.title}</span>
+                      <span className="text-[11px] font-mono text-amber-400 shrink-0">
+                        Duplicate · Skipped
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] text-amber-200/80">{dup.reason}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {integrityReport && validationErrors.length === 0 && integrityReport.status === 'clean' && (
             <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-emerald-400">
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
-                    Validated {previewTraces.length} conversation trace
-                    {previewTraces.length > 1 ? 's' : ''} from{' '}
+                    Validated {integrityReport.uniqueTraces.length} conversation trace
+                    {integrityReport.uniqueTraces.length > 1 ? 's' : ''} from{' '}
                     <span className="font-mono">{uploadFileName}</span> — Ready to Import
                   </span>
                 </div>
@@ -333,11 +452,12 @@ export const TraceExplorerView: React.FC<TraceExplorerViewProps> = ({
                   onClick={handleConfirmImport}
                   className="px-4 py-1.5 rounded-lg bg-white text-[#0B0C0E] text-[12.5px] font-semibold hover:bg-neutral-200 cursor-pointer"
                 >
-                  Import {previewTraces.length} Trace{previewTraces.length > 1 ? 's' : ''}
+                  Import {integrityReport.uniqueTraces.length} Trace
+                  {integrityReport.uniqueTraces.length > 1 ? 's' : ''}
                 </button>
               </div>
               <div className="divide-y divide-white/[0.06] bg-[#0B0C0E]/70 rounded-lg border border-white/[0.07]">
-                {previewTraces.map((tr) => (
+                {integrityReport.uniqueTraces.map((tr) => (
                   <div key={tr.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12.5px]">
                     <div className="min-w-0">
                       <div className="text-white font-medium truncate">{tr.title}</div>

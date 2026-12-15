@@ -43,6 +43,36 @@ export interface UserProfile {
   updatedAt: string;
 }
 
+export interface ActiveRunSessionInfo {
+  runId: string;
+  projectId: string;
+  projectName: string;
+  runLabel: string;
+  agentVersionTag: string;
+  totalCases: number;
+  startedAt: string;
+}
+
+export interface UserSessionRecord {
+  uid: string;
+  activeSessionId: string;
+  browserId: string;
+  deviceLabel: string;
+  activeRun: ActiveRunSessionInfo | null;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  lastHeartbeatMs: number;
+}
+
+export interface SessionRevokedNotice {
+  code: 'VALENCE_SYS_SESSION_REVOKED';
+  takenOverByDevice: string;
+  revokedAt: string;
+  hadActiveRun: boolean;
+  abortedRunLabel?: string;
+  sameBrowserTakeover: boolean;
+}
+
 export interface Project {
   id: string;
   ownerId: string;

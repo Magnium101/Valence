@@ -16,6 +16,21 @@
       },
       "required": ["uid", "email", "displayName", "authProvider", "otpVerified", "tourCompleted", "createdAt", "updatedAt"]
     },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Private single-instance session lock tracking the active browser tab, device label, heartbeat timestamp, and any currently executing evaluation run.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeSessionId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "browserId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "activeRun": { "type": "object", "description": "Nullable descriptor of an actively running evaluation suite on this instance" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "lastHeartbeatAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "activeSessionId", "browserId", "deviceLabel", "activeRun", "startedAt", "lastHeartbeatAt"]
+    },
     "Project": {
       "title": "Project",
       "description": "A collaborative evaluation project with owner-governed email roles grouping AI agent versions, traces, test cases, runs, and assurance reports.",
@@ -220,6 +235,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user account profiles storing auth provider metadata, OTP verification state, and onboarding tour completion."
+    },
+    "/userSessions/{userId}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Private single-instance session lock enforcing one active tab/device per account with live mid-run detection and clean takeover rollback."
     },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },

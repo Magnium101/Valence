@@ -10,7 +10,7 @@ import {
 } from '../data/filmStoryboard';
 import {
   getCachedMediaBlobUrl,
-  prefetchMediaAsset,
+  getReadyMediaBlobUrl,
   releaseMediaBlobUrl,
 } from '../lib/browserCache';
 import type { ValenceWalkthroughFilmHandle } from './ValenceWalkthroughFilm';
@@ -70,6 +70,8 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
   const filmRef = useRef<ValenceWalkthroughFilmHandle | null>(null);
   const chapterProgressRef = useRef<HTMLSpanElement | null>(null);
   const cachedBlobUrlRef = useRef<string | null>(null);
+  const holdsBlobLeaseRef = useRef(false);
+  const pendingSeekSecRef = useRef<number | null>(null);
   const exitTimerRef = useRef<number | null>(null);
   const audioFadeRef = useRef<number | null>(null);
   const prefetchedRef = useRef(false);
@@ -79,13 +81,24 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
     if (prefetchedRef.current) return;
     prefetchedRef.current = true;
     void loadWalkthroughFilm();
-    prefetchMediaAsset(WALKTHROUGH_AUDIO_URL);
+
+    const ready = getReadyMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+    if (ready) {
+      cachedBlobUrlRef.current = ready;
+    }
+
     void getCachedMediaBlobUrl(WALKTHROUGH_AUDIO_URL).then((blobUrl) => {
-      // Only attach if still warmed (user didn't already exit & release RAM)
-      if (!prefetchedRef.current) return;
-      cachedBlobUrlRef.current = blobUrl;
+      if (!prefetchedRef.current) {
+        if (blobUrl.startsWith('blob:')) releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+        return;
+      }
+      if (blobUrl.startsWith('blob:')) {
+        holdsBlobLeaseRef.current = true;
+        cachedBlobUrlRef.current = blobUrl;
+      }
       const audio = audioRef.current;
-      if (audio && audio.paused && audio.src !== blobUrl) {
+      // Only attach while idle BEFORE playback starts; never hot-swap src mid-playback
+      if (audio && !isWatchingFilmRef.current && audio.paused && !audio.getAttribute('src')) {
         audio.src = blobUrl;
         audio.load();
       }
@@ -104,6 +117,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
   }, []);
 
   const releaseFilmAudioMemory = useCallback(() => {
+    pendingSeekSecRef.current = null;
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -114,7 +128,10 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
     }
     cachedBlobUrlRef.current = null;
     prefetchedRef.current = false;
-    releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+    if (holdsBlobLeaseRef.current) {
+      holdsBlobLeaseRef.current = false;
+      releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+    }
   }, []);
 
   const stopFilmImmediately = useCallback(() => {
@@ -126,6 +143,27 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
     setFilmMounted(false);
   }, [clearFilmTimers, releaseFilmAudioMemory]);
 
+  const flushPendingSeekAndPlay = useCallback((audio: HTMLAudioElement) => {
+    if (!isWatchingFilmRef.current) return;
+    if (pendingSeekSecRef.current !== null && audio.readyState >= 1) {
+      const target = pendingSeekSecRef.current;
+      pendingSeekSecRef.current = null;
+      try {
+        audio.currentTime = target;
+      } catch {
+        // Ignore out-of-range transient errors
+      }
+      filmRef.current?.syncToTime(target);
+    }
+    audio.volume = 1;
+    if (audio.paused && !audio.ended) {
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.catch(() => {});
+      }
+    }
+  }, []);
+
   const handleStartFilm = useCallback(() => {
     if (isWatchingFilmRef.current) return;
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
@@ -134,6 +172,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
 
     warmFilmAssets();
     clearFilmTimers();
+    pendingSeekSecRef.current = null;
     isWatchingFilmRef.current = true;
     setActiveChapterIdx(0);
     setIsInClosingPitch(false);
@@ -143,11 +182,17 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
     const audio = audioRef.current;
     if (!audio) return;
 
-    const targetSrc = cachedBlobUrlRef.current || WALKTHROUGH_AUDIO_URL;
-    if (audio.src !== targetSrc) {
+    const readyBlob = cachedBlobUrlRef.current || getReadyMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+    const targetSrc = readyBlob || WALKTHROUGH_AUDIO_URL;
+    const currentAttr = audio.getAttribute('src');
+    if (currentAttr !== targetSrc) {
       audio.src = targetSrc;
     }
-    audio.currentTime = 0;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      pendingSeekSecRef.current = 0;
+    }
     audio.volume = 1;
     audio.muted = false;
     filmRef.current?.syncToTime(0);
@@ -155,6 +200,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.then === 'function') {
       playPromise.catch(() => {
+        if (!isWatchingFilmRef.current) return;
         audio.muted = true;
         audio.play().catch(() => {});
       });
@@ -174,24 +220,33 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
 
     if (!audio) return;
 
-    // If local Blob URL finished caching while streaming, upgrade seamlessly on seek for 0ms local seeking
-    if (cachedBlobUrlRef.current && audio.src !== cachedBlobUrlRef.current) {
-      audio.src = cachedBlobUrlRef.current;
-      const onMeta = () => {
-        audio.currentTime = targetSec;
-        audio.volume = 1;
-        audio.play().catch(() => {});
-      };
-      audio.addEventListener('loadedmetadata', onMeta, { once: true });
+    // Ensure audio has a valid src if not yet assigned
+    if (!audio.getAttribute('src')) {
+      audio.src = cachedBlobUrlRef.current || WALKTHROUGH_AUDIO_URL;
+      pendingSeekSecRef.current = targetSec;
       audio.load();
       return;
     }
 
-    audio.currentTime = targetSec;
+    // If metadata isn't ready yet, queue single latest targetSec (applied automatically in onLoadedMetadata/onCanPlay)
+    if (audio.readyState < 1) {
+      pendingSeekSecRef.current = targetSec;
+      return;
+    }
+
+    pendingSeekSecRef.current = null;
     audio.volume = 1;
-    if (audio.paused) {
+    try {
+      audio.currentTime = targetSec;
+    } catch {
+      pendingSeekSecRef.current = targetSec;
+    }
+
+    // Always ensure playback resumes synchronously inside the user click gesture
+    if (audio.paused || audio.ended) {
       audio.play().catch(() => {});
     }
+    filmRef.current?.syncToTime(targetSec);
   }, []);
 
   const handleExitFilm = useCallback(() => {
@@ -289,6 +344,18 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
       <audio
         ref={audioRef}
         preload="none"
+        onLoadedMetadata={(e) => flushPendingSeekAndPlay(e.currentTarget)}
+        onCanPlay={(e) => flushPendingSeekAndPlay(e.currentTarget)}
+        onError={(e) => {
+          const el = e.currentTarget;
+          if (!isWatchingFilmRef.current) return;
+          const curr = el.getAttribute('src') || '';
+          if (curr.startsWith('blob:')) {
+            cachedBlobUrlRef.current = null;
+            el.src = WALKTHROUGH_AUDIO_URL;
+            el.load();
+          }
+        }}
         onEnded={handleExitFilm}
         className="hidden"
       />

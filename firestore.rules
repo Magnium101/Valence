@@ -160,6 +160,34 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidActiveRunSession(run) {
+      return run == null || (
+        run is map &&
+        run.keys().hasAll(['runId', 'projectId', 'projectName', 'runLabel', 'agentVersionTag', 'totalCases', 'startedAt']) &&
+        run.keys().hasOnly(['runId', 'projectId', 'projectName', 'runLabel', 'agentVersionTag', 'totalCases', 'startedAt']) &&
+        isValidId(run.runId) &&
+        isValidId(run.projectId) &&
+        run.projectName is string && run.projectName.size() >= 1 && run.projectName.size() <= 120 &&
+        run.runLabel is string && run.runLabel.size() >= 1 && run.runLabel.size() <= 140 &&
+        run.agentVersionTag is string && run.agentVersionTag.size() >= 1 && run.agentVersionTag.size() <= 40 &&
+        run.totalCases is int && run.totalCases >= 1 && run.totalCases <= 500 &&
+        run.startedAt is string && run.startedAt.size() >= 10 && run.startedAt.size() <= 40
+      );
+    }
+
+    function isValidUserSession(data) {
+      return data.keys().hasAll(['uid', 'activeSessionId', 'browserId', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt']) &&
+        data.keys().hasOnly(['uid', 'activeSessionId', 'browserId', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.activeSessionId is string && data.activeSessionId.size() >= 8 && data.activeSessionId.size() <= 128 && data.activeSessionId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.browserId is string && data.browserId.size() >= 8 && data.browserId.size() <= 128 && data.browserId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120 &&
+        isValidActiveRunSession(data.activeRun) &&
+        data.startedAt is timestamp &&
+        data.lastHeartbeatAt is timestamp;
+    }
+
     function isValidProject(data) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'description', 'domain', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'ownerId', 'ownerEmail', 'ownerName', 'name', 'description', 'domain', 'memberEmails', 'memberRoles', 'createdAt', 'updatedAt']) &&
@@ -363,6 +391,41 @@ service cloud.firestore {
         );
     }
 
+    // Private Single-Instance Session Lock (strict owner-only access, no list)
+    match /userSessions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserSession(incoming()) &&
+        incoming().uid == userId &&
+        incoming().startedAt == request.time &&
+        incoming().lastHeartbeatAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserSession(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().lastHeartbeatAt == request.time &&
+        (
+          // Action: Same-session heartbeat or activeRun state toggle
+          (
+            incoming().activeSessionId == existing().activeSessionId &&
+            incoming().browserId == existing().browserId &&
+            incoming().startedAt == existing().startedAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['deviceLabel', 'activeRun', 'lastHeartbeatAt'])
+          ) ||
+          // Action: Authorized single-session takeover from a new tab or device
+          (
+            incoming().activeSessionId != existing().activeSessionId &&
+            incoming().activeRun == null &&
+            incoming().startedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeSessionId', 'browserId', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+    }
+
     match /projects/{projectId} {
       allow get: if isVerifiedAccount() && isValidId(projectId) && isProjectMemberData(existing());
       allow list: if isVerifiedAccount() && canListDoc(existing());
@@ -456,7 +519,10 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['revertible', 'reverted', 'revertedByUid', 'revertedByName', 'revertedAt', 'beforeSnapshot'])
             )
           );
-        allow delete: if isVerifiedAccount() && isValidId(projectId) && isValidId(activityId) && isProjectOwner(projectId);
+        allow delete: if isVerifiedAccount() &&
+          isValidId(projectId) &&
+          isValidId(activityId) &&
+          (isProjectOwner(projectId) || (canEditProject(projectId) && existing().actorUid == request.auth.uid));
       }
 
       // Live Teammate Presence (Master Gate via parent projectId wildcard)

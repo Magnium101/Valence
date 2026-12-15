@@ -66,13 +66,37 @@ const ProjectTimelineDrawer = lazy(() =>
     default: m.ProjectTimelineDrawer,
   }))
 );
+const SessionConflictModal = lazy(() =>
+  import('./components/SessionConflictModal').then((m) => ({
+    default: m.SessionConflictModal,
+  }))
+);
+const SessionRevokedModal = lazy(() =>
+  import('./components/SessionRevokedModal').then((m) => ({
+    default: m.SessionRevokedModal,
+  }))
+);
 import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
+import { clearUserScopedBrowserCache } from './lib/browserCache';
 import {
   auth,
   consumePendingRegistrationName,
   signOutUser,
   updateAuthDisplayName,
 } from './lib/firebase';
+import {
+  claimUserSessionLock,
+  cleanupAbortedRunFromCloud,
+  fetchUserSessionLock,
+  getBrowserInstanceId,
+  getTabSessionId,
+  isSessionStale,
+  releaseUserSessionLock,
+  SESSION_HEARTBEAT_MS,
+  subscribeUserSessionLock,
+  touchUserSessionHeartbeat,
+  updateUserSessionActiveRun,
+} from './lib/sessionLock';
 import {
   createUserProfile,
   deleteProjectCascadeFromCloud,
@@ -99,6 +123,7 @@ import {
 } from './lib/firestoreRepo';
 import {
   getUserProjectRole,
+  type ActiveRunSessionInfo,
   type AgentVersion,
   type BehaviorProfile,
   type CollaboratorRole,
@@ -111,9 +136,11 @@ import {
   type ProjectActivity,
   type ProjectPresence,
   type SavedReport,
+  type SessionRevokedNotice,
   type TestCase,
   type Trace,
   type UserProfile,
+  type UserSessionRecord,
 } from './types/assurance';
 
 interface ToastNotice {
@@ -129,11 +156,18 @@ function ValenceApp() {
   const [entryScreen, setEntryScreen] = useState<'landing' | 'auth'>('landing');
   const [authInitialMode, setAuthInitialMode] = useState<AuthCardMode>('login');
 
-  // Firebase Auth + User Profile state
+  // Firebase Auth + User Profile + Single-Instance Session Gate state
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [sessionGateStatus, setSessionGateStatus] = useState<
+    'idle' | 'checking' | 'owned' | 'conflict' | 'revoked' | 'declined'
+  >('idle');
+  const [conflictSession, setConflictSession] = useState<UserSessionRecord | null>(null);
+  const [takingOverSession, setTakingOverSession] = useState(false);
+  const [takeoverError, setTakeoverError] = useState<string | null>(null);
+  const [revokedNotice, setRevokedNotice] = useState<SessionRevokedNotice | null>(null);
 
   // First-time Google notice & 5-step spotlight tour state
   const [showGoogleNotice, setShowGoogleNotice] = useState(false);
@@ -176,6 +210,12 @@ function ValenceApp() {
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
   const workspaceUnsubRef = useRef<(() => void) | null>(null);
+  const sessionUnsubRef = useRef<(() => void) | null>(null);
+  const sessionHeartbeatRef = useRef<number | null>(null);
+  const cleanupSweepTimerRef = useRef<number | null>(null);
+  const sessionOwnedRef = useRef(false);
+  const sessionAbortRef = useRef<AbortController>(new AbortController());
+  const activeRunSessionRef = useRef<ActiveRunSessionInfo | null>(null);
   const scopeRestoredRef = useRef(false);
   const toastIdRef = useRef(0);
 
@@ -252,45 +292,121 @@ function ValenceApp() {
       .catch(() => setGeminiConfigured(false));
   }, []);
 
-  // Subscribe to Firebase Auth state & attach live real-time Firestore workspace listeners
-  useEffect(() => {
-    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
-      // Clean up prior workspace listeners on user switch / sign-out
-      if (workspaceUnsubRef.current) {
-        workspaceUnsubRef.current();
-        workspaceUnsubRef.current = null;
-      }
+  const stopSessionTimersAndListeners = useCallback(() => {
+    if (workspaceUnsubRef.current) {
+      workspaceUnsubRef.current();
+      workspaceUnsubRef.current = null;
+    }
+    if (sessionUnsubRef.current) {
+      sessionUnsubRef.current();
+      sessionUnsubRef.current = null;
+    }
+    if (sessionHeartbeatRef.current !== null) {
+      window.clearInterval(sessionHeartbeatRef.current);
+      sessionHeartbeatRef.current = null;
+    }
+    if (cleanupSweepTimerRef.current !== null) {
+      window.clearTimeout(cleanupSweepTimerRef.current);
+      cleanupSweepTimerRef.current = null;
+    }
+  }, []);
+
+  const resetWorkspaceState = useCallback(() => {
+    setUserProfile(null);
+    setProjects([]);
+    setActiveProjectId('');
+    setDashboardScope('all');
+    setAgentVersions([]);
+    setTraces([]);
+    setTestCases([]);
+    setEvalRuns([]);
+    setEvalResults([]);
+    setSavedReports([]);
+    setProjectActivities([]);
+    setProjectPresence([]);
+    setSelectedRunId(null);
+    setInspectedResult(null);
+    setTimelineDrawerOpen(false);
+    setPendingOpenNewProject(false);
+    setIsEvalRunning(false);
+    setTourOpen(false);
+    setShowGoogleNotice(false);
+    setWorkspaceLoading(false);
+  }, []);
+
+  const bootOwnedWorkspace = useCallback(
+    async (nextUser: User) => {
+      sessionOwnedRef.current = true;
+      sessionAbortRef.current = new AbortController();
+      activeRunSessionRef.current = null;
       scopeRestoredRef.current = false;
-
-      setUser(nextUser);
-      if (!nextUser) {
-        setUserProfile(null);
-        setProjects([]);
-        setActiveProjectId('');
-        setDashboardScope('all');
-        setAgentVersions([]);
-        setTraces([]);
-        setTestCases([]);
-        setEvalRuns([]);
-        setEvalResults([]);
-        setSavedReports([]);
-        setProjectActivities([]);
-        setProjectPresence([]);
-        setSelectedRunId(null);
-        setInspectedResult(null);
-        setTimelineDrawerOpen(false);
-        setPendingOpenNewProject(false);
-        setIsEvalRunning(false);
-        setTourOpen(false);
-        setShowGoogleNotice(false);
-        setWorkspaceLoading(false);
-        setAuthReady(true);
-        return;
-      }
-
+      setConflictSession(null);
+      setTakeoverError(null);
+      setRevokedNotice(null);
+      setSessionGateStatus('owned');
       setWorkspaceLoading(true);
+      setAuthReady(true);
+
+      const mySessionId = getTabSessionId();
+      const myBrowserId = getBrowserInstanceId();
+
+      // Single lightweight document listener watching for real-time takeover eviction
+      if (sessionUnsubRef.current) {
+        sessionUnsubRef.current();
+      }
+      sessionUnsubRef.current = subscribeUserSessionLock(
+        nextUser.uid,
+        (liveSession) => {
+          if (!sessionOwnedRef.current) return;
+          if (!liveSession) return;
+          if (liveSession.activeSessionId && liveSession.activeSessionId !== mySessionId) {
+            // Another tab or computer claimed this account — abort active work & evict cleanly
+            sessionOwnedRef.current = false;
+            sessionAbortRef.current.abort();
+
+            const runningInfo = activeRunSessionRef.current;
+            activeRunSessionRef.current = null;
+            const sameBrowserTakeover = liveSession.browserId === myBrowserId;
+
+            stopSessionTimersAndListeners();
+            resetWorkspaceState();
+
+            setRevokedNotice({
+              code: 'VALENCE_SYS_SESSION_REVOKED',
+              takenOverByDevice: liveSession.deviceLabel || 'another device',
+              revokedAt: new Date().toISOString(),
+              hadActiveRun: Boolean(runningInfo),
+              abortedRunLabel: runningInfo?.runLabel,
+              sameBrowserTakeover,
+            });
+            setSessionGateStatus('revoked');
+
+            if (!sameBrowserTakeover) {
+              // Different computer/browser: sign out Firebase Auth cleanly without affecting the winning PC
+              void signOutUser();
+            } else {
+              // Same browser multi-tab: clear user cache locally without firing shared browser signOut()
+              void clearUserScopedBrowserCache();
+            }
+          }
+        },
+        (err) => {
+          console.warn('Session lock stream notice:', err);
+        }
+      );
+
+      // Single low-frequency 60s heartbeat (safely inside 2-minute stale window)
+      if (sessionHeartbeatRef.current !== null) {
+        window.clearInterval(sessionHeartbeatRef.current);
+      }
+      sessionHeartbeatRef.current = window.setInterval(() => {
+        if (!sessionOwnedRef.current) return;
+        void touchUserSessionHeartbeat(nextUser.uid, activeRunSessionRef.current);
+      }, SESSION_HEARTBEAT_MS);
+
       try {
         let profile = await getUserProfile(nextUser.uid);
+        if (!sessionOwnedRef.current) return;
         const emailLower = (nextUser.email || '').trim().toLowerCase();
         const pendingName = consumePendingRegistrationName(emailLower);
         const authFullName = pendingName || nextUser.displayName?.trim() || '';
@@ -323,6 +439,8 @@ function ValenceApp() {
           profile = { ...profile, displayName: authFullName };
           updateUserDisplayName(nextUser.uid, authFullName).catch((err) => console.error(err));
         }
+
+        if (!sessionOwnedRef.current) return;
         setUserProfile(profile);
 
         // Attach real-time Firestore workspace stream (owned + shared projects & artifacts)
@@ -330,6 +448,7 @@ function ValenceApp() {
           uid: nextUser.uid,
           email: nextUser.email || profile.email || '',
           onUpdate: (cloud, isInitialReady) => {
+            if (!sessionOwnedRef.current) return;
             setProjects(cloud.projects);
             setAgentVersions(cloud.agentVersions);
             setTraces(cloud.traces);
@@ -376,16 +495,161 @@ function ValenceApp() {
         setWorkspaceLoading(false);
         setAuthReady(true);
       }
+    },
+    [resetWorkspaceState, stopSessionTimersAndListeners]
+  );
+
+  const evaluateSessionLockForUser = useCallback(
+    async (nextUser: User) => {
+      stopSessionTimersAndListeners();
+      sessionOwnedRef.current = false;
+      setSessionGateStatus('checking');
+      setConflictSession(null);
+      setTakeoverError(null);
+
+      const mySessionId = getTabSessionId();
+      try {
+        const existing = await fetchUserSessionLock(nextUser.uid);
+        if (!existing || existing.activeSessionId === mySessionId || isSessionStale(existing)) {
+          // No active conflict (or crashed tab exceeded 2-minute inactivity timeout)
+          const orphanedRun =
+            existing && existing.activeSessionId !== mySessionId ? existing.activeRun : null;
+          await claimUserSessionLock(nextUser.uid);
+          if (orphanedRun) {
+            void cleanupAbortedRunFromCloud({
+              runId: orphanedRun.runId,
+              projectId: orphanedRun.projectId,
+              uid: nextUser.uid,
+              userEmail: nextUser.email || '',
+            });
+          }
+          await bootOwnedWorkspace(nextUser);
+          return;
+        }
+
+        // Fresh active lock held by another tab or computer — hold workspace mount & show Conflict Gate
+        setConflictSession(existing);
+        setSessionGateStatus('conflict');
+        setWorkspaceLoading(false);
+        setAuthReady(true);
+
+        // Keep Conflict Gate live via the single session doc listener (detects mid-run starts or clean sign-out)
+        sessionUnsubRef.current = subscribeUserSessionLock(nextUser.uid, (live) => {
+          if (!live || isSessionStale(live)) {
+            // Other instance signed out or went stale while waiting — auto-claim cleanly
+            stopSessionTimersAndListeners();
+            void claimUserSessionLock(nextUser.uid).then(() => bootOwnedWorkspace(nextUser));
+            return;
+          }
+          if (live.activeSessionId !== mySessionId) {
+            setConflictSession(live);
+          }
+        });
+      } catch (err) {
+        console.warn('Session lock verification notice:', err);
+        // Fail-open into owned workspace only if Firestore session doc check hits a transient offline state
+        await bootOwnedWorkspace(nextUser);
+      }
+    },
+    [bootOwnedWorkspace, stopSessionTimersAndListeners]
+  );
+
+  const handleRevokeOtherSession = useCallback(async () => {
+    if (!user || takingOverSession) return;
+    setTakingOverSession(true);
+    setTakeoverError(null);
+
+    const abortedRun = conflictSession?.activeRun ?? null;
+    try {
+      stopSessionTimersAndListeners();
+      // 1. Atomically claim lock first so the remote tab aborts immediately
+      await claimUserSessionLock(user.uid);
+
+      // 2. Targeted cloud rollback strictly ONLY when an active run was interrupted mid-flight
+      if (abortedRun) {
+        await cleanupAbortedRunFromCloud({
+          runId: abortedRun.runId,
+          projectId: abortedRun.projectId,
+          uid: user.uid,
+          userEmail: user.email || '',
+        });
+        // Brief safety-net sweep in case a racing write landed in the millisecond before eviction arrived
+        cleanupSweepTimerRef.current = window.setTimeout(() => {
+          cleanupSweepTimerRef.current = null;
+          void cleanupAbortedRunFromCloud({
+            runId: abortedRun.runId,
+            projectId: abortedRun.projectId,
+            uid: user.uid,
+            userEmail: user.email || '',
+          });
+        }, 1800);
+      }
+
+      await bootOwnedWorkspace(user);
+      showToast(
+        abortedRun
+          ? 'Remote session revoked. Interrupted evaluation was stopped and partial cloud records were cleaned.'
+          : 'Previous session revoked. You now have exclusive access here.',
+        'success'
+      );
+    } catch (err) {
+      setTakeoverError(
+        err instanceof Error ? err.message : 'Unable to revoke the previous session right now.'
+      );
+    } finally {
+      setTakingOverSession(false);
+    }
+  }, [bootOwnedWorkspace, conflictSession, showToast, stopSessionTimersAndListeners, takingOverSession, user]);
+
+  const handleCancelConflict = useCallback(async () => {
+    const sameBrowser = conflictSession?.browserId === getBrowserInstanceId();
+    stopSessionTimersAndListeners();
+    setConflictSession(null);
+    setTakeoverError(null);
+    if (sameBrowser) {
+      // Leave the other tab in this browser completely undisturbed
+      setSessionGateStatus('declined');
+      setEntryScreen('landing');
+    } else {
+      setSessionGateStatus('idle');
+      await signOutUser();
+      setEntryScreen('landing');
+    }
+  }, [conflictSession, stopSessionTimersAndListeners]);
+
+  const handleActiveRunChange = useCallback(
+    (activeRun: ActiveRunSessionInfo | null) => {
+      activeRunSessionRef.current = activeRun;
+      if (!user || !sessionOwnedRef.current) return;
+      void updateUserSessionActiveRun(user.uid, activeRun);
+    },
+    [user]
+  );
+
+  // Subscribe to Firebase Auth state & enforce single-instance session lock before mounting workspace
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+      stopSessionTimersAndListeners();
+      sessionOwnedRef.current = false;
+      scopeRestoredRef.current = false;
+
+      setUser(nextUser);
+      if (!nextUser) {
+        resetWorkspaceState();
+        // Preserve revoked system notice if this sign-out was caused by remote eviction
+        setSessionGateStatus((prev) => (prev === 'revoked' ? 'revoked' : 'idle'));
+        setAuthReady(true);
+        return;
+      }
+
+      await evaluateSessionLockForUser(nextUser);
     });
 
     return () => {
       unsubAuth();
-      if (workspaceUnsubRef.current) {
-        workspaceUnsubRef.current();
-        workspaceUnsubRef.current = null;
-      }
+      stopSessionTimersAndListeners();
     };
-  }, []);
+  }, [evaluateSessionLockForUser, resetWorkspaceState, stopSessionTimersAndListeners]);
 
   // Reconcile activeProjectId if a shared project is revoked or deleted in real time
   useEffect(() => {
@@ -460,7 +724,7 @@ function ValenceApp() {
 
   // Real-time subscription to Active Project's Activity Timeline + Live Teammate Change Alerts
   useEffect(() => {
-    if (!user || !activeProject?.id) {
+    if (!user || sessionGateStatus !== 'owned' || !activeProject?.id) {
       setProjectActivities([]);
       return;
     }
@@ -499,7 +763,7 @@ function ValenceApp() {
     );
 
     return () => unsub();
-  }, [user, activeProject?.id, showToast]);
+  }, [user, sessionGateStatus, activeProject?.id, showToast]);
 
   // Keep latest presence metadata in a ref so tab switches never tear down the Firestore presence listener
   const presenceMetaRef = useRef({
@@ -519,7 +783,7 @@ function ValenceApp() {
   useEffect(() => {
     const uid = user?.uid;
     const projectId = activeProject?.id;
-    if (!uid || !projectId || !activeProjectRole) {
+    if (!uid || sessionGateStatus !== 'owned' || !projectId || !activeProjectRole) {
       setProjectPresence([]);
       return;
     }
@@ -557,13 +821,13 @@ function ValenceApp() {
       document.removeEventListener('visibilitychange', handleVisibility);
       unsubPresence();
     };
-  }, [user?.uid, activeProject?.id, activeProjectRole]);
+  }, [user?.uid, sessionGateStatus, activeProject?.id, activeProjectRole]);
 
   // Debounced presence section update (rapidly clicking sidebar tabs coalesces into 1 write instead of N)
   useEffect(() => {
     const uid = user?.uid;
     const projectId = activeProject?.id;
-    if (!uid || !projectId || !activeProjectRole) return;
+    if (!uid || sessionGateStatus !== 'owned' || !projectId || !activeProjectRole) return;
 
     const timer = window.setTimeout(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -580,7 +844,7 @@ function ValenceApp() {
     }, 1200);
 
     return () => window.clearTimeout(timer);
-  }, [activeSection, user?.uid, activeProject?.id, activeProjectRole]);
+  }, [activeSection, sessionGateStatus, user?.uid, activeProject?.id, activeProjectRole]);
 
   // Clean up presence doc only when switching away from a project or unmounting
   const prevPresenceProjectRef = useRef<string | null>(null);
@@ -738,9 +1002,17 @@ function ValenceApp() {
   };
 
   const handleSignOut = async () => {
+    sessionOwnedRef.current = false;
+    activeRunSessionRef.current = null;
+    stopSessionTimersAndListeners();
     if (activeProject?.id && user?.uid) {
       await removeProjectPresence(activeProject.id, user.uid);
     }
+    if (user?.uid) {
+      await releaseUserSessionLock(user.uid);
+    }
+    setRevokedNotice(null);
+    setSessionGateStatus('idle');
     await signOutUser();
     setEntryScreen('landing');
     showToast('Signed out securely.', 'neutral');
@@ -1100,7 +1372,7 @@ function ValenceApp() {
   };
 
   const handleRunCompleted = (run: EvalRun, results: EvalResult[]) => {
-    if (!user || !canEditActiveProject || !activeProject) return;
+    if (!user || !sessionOwnedRef.current || !canEditActiveProject || !activeProject) return;
     const actor = buildActorForProject(activeProject);
     const scopedRun: EvalRun = {
       ...run,
@@ -1149,8 +1421,8 @@ function ValenceApp() {
     return resolvedDisplayName.slice(0, 2).toUpperCase() || 'VM';
   }, [resolvedDisplayName]);
 
-  // --- Stage 0: Minimal Dark Auth Initialization Screen ---
-  if (!authReady) {
+  // --- Stage 0: Minimal Dark Auth & Session Verification Screen ---
+  if (!authReady || (user && sessionGateStatus === 'checking')) {
     return (
       <div className="min-h-screen bg-[#090A0D] flex flex-col items-center justify-center gap-4 text-[#9BA3B2]">
         <div className="font-luxury text-[36px] font-semibold text-white tracking-[0.04em]">
@@ -1161,16 +1433,79 @@ function ValenceApp() {
     );
   }
 
-  // --- Stage 1 & 2: Unauthenticated Luxury Landing & Auth Experience ---
-  if (!user) {
+  // --- Stage 0.5: Evicted Session Valence Internal System Notice (Lazy-Loaded) ---
+  if (sessionGateStatus === 'revoked' && revokedNotice) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#090A0D] flex items-center justify-center">
+            <Loader2 className="w-5 h-5 animate-spin text-white/60" />
+          </div>
+        }
+      >
+        <SessionRevokedModal
+          notice={revokedNotice}
+          onSignInAgain={() => {
+            setRevokedNotice(null);
+            if (user) {
+              void evaluateSessionLockForUser(user);
+            } else {
+              setSessionGateStatus('idle');
+              setAuthInitialMode('login');
+              setEntryScreen('auth');
+            }
+          }}
+          onReturnHome={() => {
+            setRevokedNotice(null);
+            setSessionGateStatus(user ? 'declined' : 'idle');
+            setEntryScreen('landing');
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  // --- Stage 0.75: Single-Instance Conflict Gate (Lazy-Loaded) ---
+  if (user && sessionGateStatus === 'conflict' && conflictSession) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#090A0D] flex items-center justify-center">
+            <Loader2 className="w-5 h-5 animate-spin text-white/60" />
+          </div>
+        }
+      >
+        <SessionConflictModal
+          accountEmail={user.email || 'Your account'}
+          activeSession={conflictSession}
+          isSameBrowser={conflictSession.browserId === getBrowserInstanceId()}
+          takingOver={takingOverSession}
+          errorMessage={takeoverError}
+          onRevokeAndContinue={handleRevokeOtherSession}
+          onCancel={handleCancelConflict}
+        />
+      </Suspense>
+    );
+  }
+
+  // --- Stage 1 & 2: Unauthenticated (or Declined Same-Browser Tab) Landing & Auth Experience ---
+  if (!user || sessionGateStatus === 'declined') {
     if (entryScreen === 'landing') {
       return (
         <LandingView
           onGetStarted={() => {
+            if (user && sessionGateStatus === 'declined') {
+              void evaluateSessionLockForUser(user);
+              return;
+            }
             setAuthInitialMode('register');
             setEntryScreen('auth');
           }}
           onSignIn={() => {
+            if (user && sessionGateStatus === 'declined') {
+              void evaluateSessionLockForUser(user);
+              return;
+            }
             setAuthInitialMode('login');
             setEntryScreen('auth');
           }}
@@ -1395,9 +1730,11 @@ function ValenceApp() {
                   initialVersionId={runnerInitialVersionId}
                   geminiConfigured={geminiConfigured}
                   defaultExecutionMode={defaultExecutionMode}
+                  sessionAbortSignal={sessionAbortRef.current.signal}
                   onRunCompleted={handleRunCompleted}
                   onInspectResult={setInspectedResult}
                   onRunningChange={setIsEvalRunning}
+                  onActiveRunChange={handleActiveRunChange}
                 />
               )}
 

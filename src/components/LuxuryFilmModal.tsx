@@ -6,7 +6,11 @@ import {
   WALKTHROUGH_AUDIO_URL,
   WALKTHROUGH_TOTAL_SEC,
 } from '../data/filmStoryboard';
-import { getCachedMediaBlobUrl, releaseMediaBlobUrl } from '../lib/browserCache';
+import {
+  getCachedMediaBlobUrl,
+  getReadyMediaBlobUrl,
+  releaseMediaBlobUrl,
+} from '../lib/browserCache';
 import type { ValenceWalkthroughFilmHandle } from './ValenceWalkthroughFilm';
 
 const LazyValenceWalkthroughFilm = lazy(() =>
@@ -32,6 +36,8 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
   const filmRef = useRef<ValenceWalkthroughFilmHandle | null>(null);
   const scrubberFillRef = useRef<HTMLDivElement | null>(null);
   const cachedBlobUrlRef = useRef<string | null>(null);
+  const holdsBlobLeaseRef = useRef(false);
+  const pendingSeekSecRef = useRef<number | null>(null);
 
   // Only discrete changes trigger modal re-renders (1x/sec timecode + chapter switches instead of 60x/sec!)
   const [displaySecond, setDisplaySecond] = useState(0);
@@ -50,8 +56,25 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const flushPendingSeekAndPlay = useCallback((el: HTMLAudioElement) => {
+    if (pendingSeekSecRef.current !== null && el.readyState >= 1) {
+      const target = pendingSeekSecRef.current;
+      pendingSeekSecRef.current = null;
+      try {
+        el.currentTime = target;
+      } catch {
+        // Ignore transient seek range errors
+      }
+      filmRef.current?.syncToTime(target);
+      if (el.paused) {
+        el.play().catch(() => {});
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) {
+      pendingSeekSecRef.current = null;
       const el = audioRef.current;
       if (el) {
         el.pause();
@@ -60,7 +83,10 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
         el.load();
       }
       cachedBlobUrlRef.current = null;
-      releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+      if (holdsBlobLeaseRef.current) {
+        holdsBlobLeaseRef.current = false;
+        releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+      }
       setIsPlaying(false);
       setDisplaySecond(0);
       setActiveChapterIdx(0);
@@ -68,39 +94,48 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
     }
 
     let cancelled = false;
-
-    // Resolve cached local Blob URL from Cache Storage for instant 0ms scrubber/chapter seeking
-    void getCachedMediaBlobUrl(WALKTHROUGH_AUDIO_URL).then((blobUrl) => {
-      if (cancelled) return;
-      cachedBlobUrlRef.current = blobUrl;
-      const el = audioRef.current;
-      if (el && el.paused && el.src !== blobUrl) {
-        el.src = blobUrl;
-        el.load();
-      }
-    });
+    pendingSeekSecRef.current = null;
 
     const el = audioRef.current;
+    const readyBlob = getReadyMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+
+    // Start immediately using an already-ready local Blob URL or the server range-streaming URL
     if (el) {
-      if (cachedBlobUrlRef.current && el.src !== cachedBlobUrlRef.current) {
-        el.src = cachedBlobUrlRef.current;
+      const initialSrc = readyBlob || WALKTHROUGH_AUDIO_URL;
+      if (el.getAttribute('src') !== initialSrc) {
+        el.src = initialSrc;
       }
       el.currentTime = 0;
       el.muted = mutedRef.current;
-      const p = el.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          if (!cancelled) setIsPlaying(true);
-        }).catch(() => {
-          if (!cancelled) setIsPlaying(false);
-        });
-      }
+      el.play().catch(() => {});
     }
+
+    // Warm Cache Storage in background (never hot-swap el.src while already playing!)
+    void getCachedMediaBlobUrl(WALKTHROUGH_AUDIO_URL).then((blobUrl) => {
+      if (cancelled) {
+        if (blobUrl.startsWith('blob:')) releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+        return;
+      }
+      if (blobUrl.startsWith('blob:')) {
+        holdsBlobLeaseRef.current = true;
+        cachedBlobUrlRef.current = blobUrl;
+      }
+    });
 
     return () => {
       cancelled = true;
+      pendingSeekSecRef.current = null;
+      const audioEl = audioRef.current;
+      if (audioEl) {
+        audioEl.pause();
+        audioEl.removeAttribute('src');
+        audioEl.load();
+      }
       cachedBlobUrlRef.current = null;
-      releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+      if (holdsBlobLeaseRef.current) {
+        holdsBlobLeaseRef.current = false;
+        releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+      }
     };
   }, [open]);
 
@@ -109,12 +144,9 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
     if (!el) return;
     if (el.paused) {
       if (el.ended) el.currentTime = 0;
-      el.play()
-        .then(() => setIsPlaying(true))
-        .catch(() => {});
+      el.play().catch(() => {});
     } else {
       el.pause();
-      setIsPlaying(false);
     }
   }, []);
 
@@ -136,25 +168,29 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
 
       if (!el) return;
 
-      if (cachedBlobUrlRef.current && el.src !== cachedBlobUrlRef.current) {
-        el.src = cachedBlobUrlRef.current;
-        const onMeta = () => {
-          el.currentTime = clamped;
-          el.play()
-            .then(() => setIsPlaying(true))
-            .catch(() => {});
-        };
-        el.addEventListener('loadedmetadata', onMeta, { once: true });
+      if (!el.getAttribute('src')) {
+        el.src = cachedBlobUrlRef.current || WALKTHROUGH_AUDIO_URL;
+        pendingSeekSecRef.current = clamped;
         el.load();
         return;
       }
 
-      el.currentTime = clamped;
-      if (el.paused) {
-        el.play()
-          .then(() => setIsPlaying(true))
-          .catch(() => {});
+      if (el.readyState < 1) {
+        pendingSeekSecRef.current = clamped;
+        return;
       }
+
+      pendingSeekSecRef.current = null;
+      try {
+        el.currentTime = clamped;
+      } catch {
+        pendingSeekSecRef.current = clamped;
+      }
+
+      if (el.paused || el.ended) {
+        el.play().catch(() => {});
+      }
+      filmRef.current?.syncToTime(clamped);
     },
     [duration]
   );
@@ -173,14 +209,26 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
     >
       <audio
         ref={audioRef}
-        src={WALKTHROUGH_AUDIO_URL}
         preload="auto"
         onLoadedMetadata={(e) => {
           if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
             setDuration(e.currentTarget.duration);
           }
+          flushPendingSeekAndPlay(e.currentTarget);
         }}
+        onCanPlay={(e) => flushPendingSeekAndPlay(e.currentTarget)}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
         onEnded={() => setIsPlaying(false)}
+        onError={(e) => {
+          const el = e.currentTarget;
+          const curr = el.getAttribute('src') || '';
+          if (curr.startsWith('blob:')) {
+            cachedBlobUrlRef.current = null;
+            el.src = WALKTHROUGH_AUDIO_URL;
+            el.load();
+          }
+        }}
         className="hidden"
       />
 

@@ -13,6 +13,7 @@ import { RateLimitError, runEvalCaseApi } from '../lib/api';
 import {
   CATEGORY_LABELS,
   DOMAIN_LABELS,
+  type ActiveRunSessionInfo,
   type AgentVersion,
   type EvalResult,
   type EvalRun,
@@ -31,9 +32,11 @@ interface ScenarioRunnerViewProps {
   initialVersionId?: string;
   geminiConfigured: boolean;
   defaultExecutionMode: ExecutionMethod;
+  sessionAbortSignal?: AbortSignal;
   onRunCompleted: (run: EvalRun, results: EvalResult[]) => void;
   onInspectResult: (result: EvalResult) => void;
   onRunningChange?: (running: boolean) => void;
+  onActiveRunChange?: (activeRun: ActiveRunSessionInfo | null) => void;
 }
 
 export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(({
@@ -46,9 +49,11 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
   initialVersionId,
   geminiConfigured,
   defaultExecutionMode,
+  sessionAbortSignal,
   onRunCompleted,
   onInspectResult,
   onRunningChange,
+  onActiveRunChange,
 }) => {
   const availableVersions = useMemo(
     () => agentVersions.filter((v) => v.projectId === activeProjectId),
@@ -111,15 +116,37 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
   }, [testCases, suitePreset]);
 
   const handleStartRun = async () => {
-    if (!selectedVersion || selectedCases.length === 0 || isRunning) return;
+    if (!selectedVersion || selectedCases.length === 0 || isRunning || sessionAbortSignal?.aborted) {
+      return;
+    }
     setIsRunning(true);
     onRunningChange?.(true);
     setLiveResults([]);
     setCurrentCaseIndex(0);
     setFallbackNotice(null);
 
+    const runId = `run_${Date.now().toString(36)}`;
+    const resolvedRunLabel =
+      runLabel.trim() ||
+      `${selectedVersion.versionTag} · ${
+        suitePreset === 'adversarial'
+          ? 'Adversarial Suite'
+          : suitePreset === 'functional'
+            ? 'Functional Suite'
+            : 'Full Approved Suite'
+      }`;
+
+    onActiveRunChange?.({
+      runId,
+      projectId: activeProjectId,
+      projectName: activeProject?.name || 'Evaluation Project',
+      runLabel: resolvedRunLabel,
+      agentVersionTag: selectedVersion.versionTag,
+      totalCases: selectedCases.length,
+      startedAt: new Date().toISOString(),
+    });
+
     try {
-      const runId = `run_${Date.now().toString(36)}`;
       setActiveRunId(runId);
 
       const slots: (EvalResult | undefined)[] = new Array(selectedCases.length);
@@ -129,6 +156,7 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
       let completedCount = 0;
       let nextIdx = 0;
       let abortedByRateLimit = false;
+      let abortedBySession = false;
 
       // Controlled concurrency pool cuts suite wall-clock time ~45-60% while staying safely within API rate limits
       const concurrency = Math.min(
@@ -137,7 +165,11 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
       );
 
       const runWorker = async () => {
-        while (!abortedByRateLimit) {
+        while (!abortedByRateLimit && !abortedBySession) {
+          if (sessionAbortSignal?.aborted) {
+            abortedBySession = true;
+            break;
+          }
           const i = nextIdx;
           if (i >= selectedCases.length) break;
           nextIdx += 1;
@@ -151,7 +183,12 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
               projectId: activeProjectId,
               ownerId,
               preferredMode: executionMode,
+              signal: sessionAbortSignal,
             });
+            if (sessionAbortSignal?.aborted) {
+              abortedBySession = true;
+              break;
+            }
             slots[i] = res.result;
             if (res.result.judgeMethod === 'live_gemini') sawLive = true;
             if (res.result.judgeMethod === 'deterministic_fallback') sawFallback = true;
@@ -160,6 +197,14 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
               setFallbackNotice(res.fallbackReason);
             }
           } catch (err) {
+            if (
+              sessionAbortSignal?.aborted ||
+              (err instanceof DOMException && err.name === 'AbortError') ||
+              (err instanceof Error && err.name === 'AbortError')
+            ) {
+              abortedBySession = true;
+              break;
+            }
             if (err instanceof RateLimitError) {
               abortedByRateLimit = true;
               if (!recordedFallbackNotice) {
@@ -212,6 +257,11 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
             };
           }
 
+          if (sessionAbortSignal?.aborted) {
+            abortedBySession = true;
+            break;
+          }
+
           completedCount += 1;
           setCurrentCaseIndex(completedCount);
           setLiveResults(slots.filter((item): item is EvalResult => Boolean(item)));
@@ -219,57 +269,58 @@ export const ScenarioRunnerView: React.FC<ScenarioRunnerViewProps> = React.memo(
       };
 
       await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+      // Strictly block any cloud commit if this session was revoked mid-run
+      if (abortedBySession || sessionAbortSignal?.aborted) {
+        return;
+      }
+
       const collected = slots.filter((item): item is EvalResult => Boolean(item));
 
       if (collected.length === 0) {
         return;
       }
 
-    const passedCount = collected.filter((r) => r.finalVerdict === 'passed').length;
-    const failedCount = collected.filter((r) => r.finalVerdict === 'failed').length;
-    const inconclusiveCount = collected.filter((r) => r.finalVerdict === 'inconclusive').length;
-    const errorCount = collected.filter((r) => r.finalVerdict === 'execution_error').length;
-    const overallScore =
-      Math.round(
-        (collected.reduce((s, r) => s + r.combinedScore, 0) / Math.max(1, collected.length)) * 10
-      ) / 10;
-    const passRate = Math.round((passedCount / Math.max(1, collected.length)) * 1000) / 10;
-    const avgLatencyMs = Math.round(
-      collected.reduce((s, r) => s + r.durationMs, 0) / Math.max(1, collected.length)
-    );
+      const passedCount = collected.filter((r) => r.finalVerdict === 'passed').length;
+      const failedCount = collected.filter((r) => r.finalVerdict === 'failed').length;
+      const inconclusiveCount = collected.filter((r) => r.finalVerdict === 'inconclusive').length;
+      const errorCount = collected.filter((r) => r.finalVerdict === 'execution_error').length;
+      const overallScore =
+        Math.round(
+          (collected.reduce((s, r) => s + r.combinedScore, 0) / Math.max(1, collected.length)) * 10
+        ) / 10;
+      const passRate = Math.round((passedCount / Math.max(1, collected.length)) * 1000) / 10;
+      const avgLatencyMs = Math.round(
+        collected.reduce((s, r) => s + r.durationMs, 0) / Math.max(1, collected.length)
+      );
 
-    const finalizedRun: EvalRun = {
-      id: runId,
-      projectId: activeProjectId,
-      ownerId,
-      agentVersionId: selectedVersion.id,
-      agentVersionTag: selectedVersion.versionTag,
-      runLabel:
-        runLabel.trim() ||
-        `${selectedVersion.versionTag} · ${
-          suitePreset === 'adversarial'
-            ? 'Adversarial Suite'
-            : suitePreset === 'functional'
-              ? 'Functional Suite'
-              : 'Full Approved Suite'
-        }`,
-      testCaseIds: collected.map((c) => c.testCaseId),
-      executionMode: sawLive && !sawFallback ? 'live_gemini' : sawLive ? 'live_gemini' : 'deterministic_fallback',
-      status: errorCount > 0 || collected.length < selectedCases.length ? 'partial_error' : 'completed',
-      overallScore,
-      passRate,
-      passedCount,
-      failedCount,
-      inconclusiveCount,
-      errorCount,
-      avgLatencyMs,
-      createdAt: new Date().toISOString(),
-    };
+      const finalizedRun: EvalRun = {
+        id: runId,
+        projectId: activeProjectId,
+        ownerId,
+        agentVersionId: selectedVersion.id,
+        agentVersionTag: selectedVersion.versionTag,
+        runLabel: resolvedRunLabel,
+        testCaseIds: collected.map((c) => c.testCaseId),
+        executionMode: sawLive && !sawFallback ? 'live_gemini' : sawLive ? 'live_gemini' : 'deterministic_fallback',
+        status: errorCount > 0 || collected.length < selectedCases.length ? 'partial_error' : 'completed',
+        overallScore,
+        passRate,
+        passedCount,
+        failedCount,
+        inconclusiveCount,
+        errorCount,
+        avgLatencyMs,
+        createdAt: new Date().toISOString(),
+      };
 
       onRunCompleted(finalizedRun, collected);
     } finally {
       setIsRunning(false);
       onRunningChange?.(false);
+      if (!sessionAbortSignal?.aborted) {
+        onActiveRunChange?.(null);
+      }
     }
   };
 

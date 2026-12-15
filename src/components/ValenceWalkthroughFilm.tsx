@@ -850,6 +850,20 @@ export const ValenceWalkthroughFilm = forwardRef<
     const lastSpotRectKeyRef = useRef<string>('');
     const completionFiredRef = useRef<boolean>(false);
 
+    // Keep callback & duration references mutable so applyFrameToDom and the rAF listener effect never tear down mid-playback
+    const durationSecRef = useRef(durationSec);
+    const onChapterChangeRef = useRef(onChapterChange);
+    const onClosingPitchChangeRef = useRef(onClosingPitchChange);
+    const onSecondChangeRef = useRef(onSecondChange);
+    const onFilmCompleteRef = useRef(onFilmComplete);
+    durationSecRef.current = durationSec;
+    onChapterChangeRef.current = onChapterChange;
+    onClosingPitchChangeRef.current = onClosingPitchChange;
+    onSecondChangeRef.current = onSecondChange;
+    onFilmCompleteRef.current = onFilmComplete;
+
+    const ensureLoopRef = useRef<() => void>(() => {});
+
     // Pre-warm remaining workspace view chunks gently once the film stage mounts so chapter seeks are instant
     useEffect(() => {
       const idleWin = window as unknown as {
@@ -909,26 +923,26 @@ export const ValenceWalkthroughFilm = forwardRef<
             curr.includes(f.activeTab) ? curr : [...curr, f.activeTab]
           );
           if (prev.chapterIndex !== f.chapterIndex) {
-            onChapterChange?.(f.chapterIndex);
+            onChapterChangeRef.current?.(f.chapterIndex);
           }
         }
 
         if (lastClosingPitchRef.current !== f.isInClosingPitch) {
           lastClosingPitchRef.current = f.isInClosingPitch;
-          onClosingPitchChange?.(f.isInClosingPitch);
+          onClosingPitchChangeRef.current?.(f.isInClosingPitch);
         }
 
         if (tSec < LANDING_AUTO_EXIT_SEC - 1.5) {
           completionFiredRef.current = false;
         } else if (tSec >= LANDING_AUTO_EXIT_SEC && !completionFiredRef.current) {
           completionFiredRef.current = true;
-          onFilmComplete?.();
+          onFilmCompleteRef.current?.();
         }
 
         const wholeSec = Math.floor(Math.max(0, tSec));
         if (lastWholeSecRef.current !== wholeSec) {
           lastWholeSecRef.current = wholeSec;
-          onSecondChange?.(wholeSec);
+          onSecondChangeRef.current?.(wholeSec);
         }
 
         // 2. External 60fps progress bars updated via GPU scaleX (zero layout reflow)
@@ -936,7 +950,8 @@ export const ValenceWalkthroughFilm = forwardRef<
           chapterProgressBarRef.current.style.transform = `scaleX(${f.chapterProgress.toFixed(4)})`;
         }
         if (scrubberFillRef?.current) {
-          const totalRatio = durationSec > 0 ? clamp(tSec / durationSec, 0, 1) : 0;
+          const totalDur = durationSecRef.current;
+          const totalRatio = totalDur > 0 ? clamp(tSec / totalDur, 0, 1) : 0;
           scrubberFillRef.current.style.transform = `scaleX(${totalRatio.toFixed(4)})`;
         }
 
@@ -1091,17 +1106,7 @@ export const ValenceWalkthroughFilm = forwardRef<
           closingVeilOuterRef.current.style.opacity = showOuter ? f.closingVeilOpacity.toFixed(3) : '0';
         }
       },
-      [
-        reserveLeftRail,
-        hideClosingLockup,
-        chapterProgressBarRef,
-        scrubberFillRef,
-        durationSec,
-        onChapterChange,
-        onClosingPitchChange,
-        onSecondChange,
-        onFilmComplete,
-      ]
+      [reserveLeftRail, hideClosingLockup, chapterProgressBarRef, scrubberFillRef]
     );
 
     useImperativeHandle(
@@ -1109,6 +1114,7 @@ export const ValenceWalkthroughFilm = forwardRef<
       () => ({
         syncToTime: (timeSec: number) => {
           applyFrameToDom(timeSec);
+          ensureLoopRef.current();
         },
       }),
       [applyFrameToDom]
@@ -1121,7 +1127,7 @@ export const ValenceWalkthroughFilm = forwardRef<
       }
     }, [audioRef, currentTime, applyFrameToDom]);
 
-    // Self-contained 60fps rAF loop attached directly to audioRef playback events
+    // Self-contained, self-healing 60fps rAF loop attached directly to audioRef playback events
     useEffect(() => {
       if (!audioRef) return;
       const audio = audioRef.current;
@@ -1155,29 +1161,40 @@ export const ValenceWalkthroughFilm = forwardRef<
         }
       };
 
-      const handleSeeked = () => {
+      const ensureRunning = () => {
+        if (!audio.paused && !audio.ended) {
+          startLoop();
+        }
+      };
+      ensureLoopRef.current = ensureRunning;
+
+      const handleSyncEvent = () => {
         applyFrameToDom(audio.currentTime);
+        ensureRunning();
       };
 
       audio.addEventListener('play', startLoop);
       audio.addEventListener('playing', startLoop);
       audio.addEventListener('pause', stopLoop);
       audio.addEventListener('ended', stopLoop);
-      audio.addEventListener('seeked', handleSeeked);
+      audio.addEventListener('seeked', handleSyncEvent);
+      audio.addEventListener('canplay', handleSyncEvent);
+      audio.addEventListener('timeupdate', handleSyncEvent);
 
       // Paint initial frame immediately & start if already playing
       applyFrameToDom(audio.currentTime);
-      if (!audio.paused && !audio.ended) {
-        startLoop();
-      }
+      ensureRunning();
 
       return () => {
+        ensureLoopRef.current = () => {};
         stopLoop();
         audio.removeEventListener('play', startLoop);
         audio.removeEventListener('playing', startLoop);
         audio.removeEventListener('pause', stopLoop);
         audio.removeEventListener('ended', stopLoop);
-        audio.removeEventListener('seeked', handleSeeked);
+        audio.removeEventListener('seeked', handleSyncEvent);
+        audio.removeEventListener('canplay', handleSyncEvent);
+        audio.removeEventListener('timeupdate', handleSyncEvent);
       };
     }, [audioRef, applyFrameToDom]);
 

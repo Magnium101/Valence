@@ -278,7 +278,11 @@ export async function runEvalCaseApi(params: {
   projectId: string;
   ownerId: string;
   preferredMode: ExecutionMethod;
+  signal?: AbortSignal;
 }): Promise<{ result: EvalResult; fallbackReason?: string; fromCache?: boolean }> {
+  if (params.signal?.aborted) {
+    throw new DOMException('Evaluation aborted', 'AbortError');
+  }
   // Deterministic engine outputs are pure functions of (testCase + agentVersion); cache them in L1+L2 IDB
   // to counter network throttling during repeat suites while still minting unique run/result IDs.
   if (params.preferredMode === 'deterministic_fallback') {
@@ -315,6 +319,7 @@ export async function runEvalCaseApi(params: {
         const res = await fetchWithResilientRetry('/api/eval/run-case', {
           method: 'POST',
           headers,
+          signal: params.signal,
           body: JSON.stringify({
             testCase: params.testCase,
             agentVersion: params.agentVersion,
@@ -354,6 +359,7 @@ export async function runEvalCaseApi(params: {
   const res = await fetchWithResilientRetry('/api/eval/run-case', {
     method: 'POST',
     headers,
+    signal: params.signal,
     body: JSON.stringify({
       testCase: params.testCase,
       agentVersion: params.agentVersion,
