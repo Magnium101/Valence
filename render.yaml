@@ -19,15 +19,11 @@ services:
       # Private secrets prompted securely in Render's dashboard (never stored in Git)
       - key: GEMINI_API_KEY
         sync: false
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "465"
-      - key: SMTP_USER
+      # HTTPS Email API for 6-digit OTPs (Render Free Tier blocks outbound SMTP ports 25/465/587)
+      # Free 300 emails/day via Brevo (https://app.brevo.com) over HTTPS port 443
+      - key: BREVO_API_KEY
         sync: false
-      - key: SMTP_PASS
-        sync: false
-      - key: SMTP_FROM
+      - key: EMAIL_FROM
         sync: false
       # Cryptographic signing secrets auto-generated safely by Render
       - key: OTP_SECRET

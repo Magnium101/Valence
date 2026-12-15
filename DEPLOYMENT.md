@@ -22,13 +22,13 @@ Before deploying, grab these two free credentials and keep them ready in a notep
 1. Go to [Google Gemini API Keys](https://aistudio.google.com/apikey).
 2. Click **Create API key** and copy it.
 
-### B. Free 16-Letter Gmail App Password (for 6-Digit Email OTPs)
-Do **not** use your regular Gmail login password. Create an App Password instead:
-1. Open [Google Account Security](https://myaccount.google.com/security).
-2. Make sure **2-Step Verification** is turned **ON**.
-3. Search for **App passwords** in the top search bar of your Google Account.
-4. Type `Valence Hosting` as the app name and click **Create**.
-5. Copy the **16-letter password** Google shows you (remove spaces if needed).
+### B. Free Brevo HTTPS Email API Key (for 6-Digit Email OTPs on Render Free Tier)
+> **Important:** Render's Free Tier blocks all outbound SMTP ports (`25`, `465`, and `587`) to stop spam, so direct Gmail SMTP (`smtp.gmail.com`) times out on Render Free Tier. Instead, Valence uses **Brevo's free HTTPS Email API** over port `443` (300 free emails/day, no credit card, no custom domain required):
+
+1. Create a free account at [brevo.com](https://www.brevo.com).
+2. In Brevo, go to **Senders, Domains & Dedicated IPs → Senders → Add a sender**, enter your email address (e.g., your Gmail) and name `Valence Security`, and click the verification link Brevo emails you.
+3. In Brevo, click your profile menu (top right) → **SMTP & API → API Keys → Generate a new API key**.
+4. Copy the generated API key (starts with `xkeysib-...`).
 
 ---
 
@@ -46,15 +46,13 @@ Because this project includes `render.yaml`, Render configures everything automa
 1. Create a free account at [render.com](https://render.com) and sign in with GitHub (no credit card needed).
 2. Click **New +** (top right) → select **Blueprint**.
 3. Choose your **Valence** GitHub repository and click **Connect**.
-4. Give your Blueprint a name (for example, `valence-live`).
-5. Render will automatically ask you for the private secrets marked in `render.yaml`. Fill in:
+4. Fill in the private secrets in Render's **Environment** panel:
    - `GEMINI_API_KEY` → Paste your Google Gemini API key.
-   - `SMTP_USER` → Your Gmail address (e.g., `yourname@gmail.com`).
-   - `SMTP_PASS` → The 16-letter Gmail App Password from Step 1B.
-   - `SMTP_FROM` → `Valence Security <yourname@gmail.com>`
-   *(Notice that `SMTP_HOST`, `SMTP_PORT`, `NODE_ENV`, `NODE_VERSION`, `OTP_SECRET`, and `SESSION_SIGNING_SECRET` are already configured or auto-generated for you!)*
-6. Click **Apply** and wait ~2–3 minutes for Render to build and start Valence.
-7. Once it says **Live**, copy your free HTTPS URL at the top of the Render page — for example:
+   - `BREVO_API_KEY` → Paste your Brevo v3 API key (`xkeysib-...`).
+   - `EMAIL_FROM` → `Valence Security <your-verified-brevo-sender@gmail.com>`
+   *(Notice that `NODE_ENV`, `NODE_VERSION`, `OTP_SECRET`, and `SESSION_SIGNING_SECRET` are already configured or auto-generated for you!)*
+5. Click **Apply** and wait ~2–3 minutes for Render to build and start Valence.
+6. Once it says **Live**, copy your free HTTPS URL at the top of the Render page — for example:
    `https://valence-assurance.onrender.com`
 
 ---
@@ -77,13 +75,5 @@ Firebase blocks Google Sign-In popups on unknown websites by default to protect 
 Visit your live `https://...onrender.com` URL and verify:
 - [ ] **Health Check**: Open `https://your-app.onrender.com/api/health` — it should return `{"status":"ok","aiEngineReady":true,...}`.
 - [ ] **Google Sign-In**: Click Sign In with Google and confirm the workspace loads cleanly.
-- [ ] **Email OTP**: Test sending a verification code and confirm the email arrives in your inbox.
+- [ ] **Email OTP**: Test sending a verification code and confirm the 6-digit email arrives in your inbox.
 - [ ] **AI Evaluation**: Run an evaluation or generate test cases to confirm Gemini is responding.
-
----
-
-## Good to Know About Render's Free Tier
-
-- **Auto-Sleep After 15 Minutes**: If nobody visits your site for 15 minutes, Render pauses the free server to save resources. The next visitor wakes it up automatically in ~20–40 seconds. Valence automatically retries requests and rebinds active sessions so nothing breaks.
-- **Updating Your Live Site**: Whenever you push new changes to your GitHub repository, Render automatically rebuilds and redeploys Valence with zero manual work.
-- **Updating a Secret Later**: Go to **Render Dashboard → Your Service → Environment**, edit any key, and click **Save Changes** — Render restarts securely with the new value.

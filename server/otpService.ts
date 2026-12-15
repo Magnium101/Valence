@@ -47,12 +47,110 @@ export function isValidPurpose(raw: unknown): raw is OtpPurpose {
   return raw === 'registration' || raw === 'password_reset' || raw === 'project_delete';
 }
 
+function parseSenderIdentity(): { name: string; email: string } | null {
+  const rawFrom = (process.env.EMAIL_FROM || process.env.SMTP_FROM || '').trim();
+  const fallbackEmail = (process.env.BREVO_SENDER_EMAIL || process.env.SMTP_USER || '').trim();
+
+  if (rawFrom) {
+    const angleMatch = rawFrom.match(/^(.*?)<\s*([^\s<>]+@[^\s<>]+)\s*>$/);
+    if (angleMatch) {
+      return {
+        name: angleMatch[1].replace(/^["']|["']$/g, '').trim() || 'Valence Security',
+        email: angleMatch[2].trim(),
+      };
+    }
+    if (EMAIL_PATTERN.test(rawFrom)) {
+      return { name: 'Valence Security', email: rawFrom };
+    }
+  }
+
+  if (fallbackEmail && EMAIL_PATTERN.test(fallbackEmail)) {
+    return { name: 'Valence Security', email: fallbackEmail };
+  }
+
+  return null;
+}
+
 export function hasSmtpConfig(): boolean {
-  return Boolean(
+  const hasBrevo = Boolean(process.env.BREVO_API_KEY?.trim() && parseSenderIdentity());
+  const hasResend = Boolean(process.env.RESEND_API_KEY?.trim() && parseSenderIdentity());
+  const hasClassicSmtp = Boolean(
     process.env.SMTP_HOST?.trim() &&
       process.env.SMTP_USER?.trim() &&
       process.env.SMTP_PASS?.trim()
   );
+  return hasBrevo || hasResend || hasClassicSmtp;
+}
+
+async function sendViaBrevoApi(params: {
+  apiKey: string;
+  sender: { name: string; email: string };
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'api-key': params.apiKey,
+      },
+      body: JSON.stringify({
+        sender: { name: params.sender.name, email: params.sender.email },
+        to: [{ email: params.to }],
+        subject: params.subject,
+        textContent: params.text,
+        htmlContent: params.html,
+      }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Brevo API error (${response.status}): ${errText.slice(0, 240)}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendViaResendApi(params: {
+  apiKey: string;
+  sender: { name: string; email: string };
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${params.apiKey}`,
+      },
+      body: JSON.stringify({
+        from: `${params.sender.name} <${params.sender.email}>`,
+        to: [params.to],
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Resend API error (${response.status}): ${errText.slice(0, 240)}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function escapeHtml(raw: string): string {
@@ -214,27 +312,8 @@ export async function issueEmailOtp(
         ? 'Enter this one-time 6-digit code to authorize a password reset link for your Valence account.'
         : `Enter this one-time 6-digit security code to permanently delete the project <strong style="color:#FFFFFF;">${escapeHtml(safeProjectName)}</strong> along with all of its agent versions, traces, test cases, evaluation runs, and reports. If you did not request this, you can safely ignore this email.`;
 
-  try {
-    const port = Number(process.env.SMTP_PORT || 587);
-    const transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST!.trim(),
-      port: Number.isFinite(port) ? port : 587,
-      secure: port === 465,
-      auth: {
-        user: process.env.SMTP_USER!.trim(),
-        pass: process.env.SMTP_PASS!.trim(),
-      },
-    });
-
-    const fromAddress =
-      process.env.SMTP_FROM?.trim() || `Valence Security <${process.env.SMTP_USER!.trim()}>`;
-
-    await transporter.sendMail({
-      from: fromAddress,
-      to: email,
-      subject,
-      text: `${subject}\n\nYour 6-digit verification code is: ${code}\n\n${bodyCopyPlain}\n\nThis code expires in 10 minutes.`,
-      html: `
+  const textBody = `${subject}\n\nYour 6-digit verification code is: ${code}\n\n${bodyCopyPlain}\n\nThis code expires in 10 minutes.`;
+  const htmlBody = `
         <div style="background:#0B0C0E;color:#F5F7FA;padding:32px;font-family:Georgia,serif;">
           <div style="max-width:460px;margin:0 auto;background:#15181C;border:1px solid #2A2E37;border-radius:12px;padding:32px;">
             <div style="font-size:28px;letter-spacing:0.04em;color:#F8FAFC;margin-bottom:8px;">Valence</div>
@@ -243,8 +322,59 @@ export async function issueEmailOtp(
             <p style="font-family:system-ui,sans-serif;font-size:13px;line-height:1.6;color:#A3AAB8;margin:0;">${bodyCopyHtml} This code expires in 10 minutes.</p>
           </div>
         </div>
-      `,
-    });
+      `;
+
+  try {
+    const brevoKey = process.env.BREVO_API_KEY?.trim();
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    const sender = parseSenderIdentity();
+
+    if (brevoKey && sender) {
+      await sendViaBrevoApi({
+        apiKey: brevoKey,
+        sender,
+        to: email,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+    } else if (resendKey && sender) {
+      await sendViaResendApi({
+        apiKey: resendKey,
+        sender,
+        to: email,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+    } else {
+      const port = Number(process.env.SMTP_PORT || 587);
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST!.trim(),
+        port: Number.isFinite(port) ? port : 587,
+        secure: port === 465,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+        auth: {
+          user: process.env.SMTP_USER!.trim(),
+          pass: process.env.SMTP_PASS!.trim(),
+        },
+      });
+
+      const fromAddress =
+        process.env.EMAIL_FROM?.trim() ||
+        process.env.SMTP_FROM?.trim() ||
+        `Valence Security <${process.env.SMTP_USER!.trim()}>`;
+
+      await transporter.sendMail({
+        from: fromAddress,
+        to: email,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+    }
 
     return {
       sent: true,
