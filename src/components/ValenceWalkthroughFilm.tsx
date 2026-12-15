@@ -546,8 +546,8 @@ const FilmWorkspaceSurface: React.FC<{
             <span>Help &amp; Docs</span>
           </div>
           <div className="mt-2 rounded-xl bg-white/[0.03] border border-white/[0.06] px-3 py-2.5">
-            <div className="text-[10.5px] text-[#7D8596]">Built for</div>
-            <div className="text-[12px] font-semibold text-white mt-0.5">Reliable AI Agents</div>
+            <div className="text-[10.5px] text-[#7D8596]">Built with ❤️ for</div>
+            <div className="text-[12px] font-semibold text-white mt-0.5">Rishabh iTech</div>
           </div>
         </div>
       </aside>

@@ -1,0 +1,36 @@
+# Render Blueprint for Valence (Free Tier — No Credit Card Required)
+# Connect your GitHub repo in Render -> New + -> Blueprint to deploy automatically.
+
+services:
+  - type: web
+    name: valence-assurance
+    runtime: node
+    plan: free
+    region: singapore
+    autoDeploy: true
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.14.0"
+      - key: NODE_ENV
+        value: production
+      # Private secrets prompted securely in Render's dashboard (never stored in Git)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "465"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      # Cryptographic signing secrets auto-generated safely by Render
+      - key: OTP_SECRET
+        generateValue: true
+      - key: SESSION_SIGNING_SECRET
+        generateValue: true

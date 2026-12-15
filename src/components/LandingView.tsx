@@ -582,9 +582,12 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
           initial={false}
           animate={{ opacity: isWatchingFilm ? 0 : 1 }}
           transition={{ duration: transitionDuration, ease: LUXURY_EASE }}
-          className="relative py-4 px-5 text-center text-[11.5px] text-[#666E7E] shrink-0"
+          className="relative py-4 px-5 text-center text-[11.5px] text-[#666E7E] shrink-0 space-y-1"
         >
-          Valence Assurance Harness · Precision Evaluation for Production AI Agents
+          <div>Valence Assurance Harness · Precision Evaluation for Production AI Agents</div>
+          <div className="text-[11.5px] text-[#8E96A6]">
+            Built with ❤️ for <span className="text-[#DCE1EA] font-medium">Rishabh iTech</span>
+          </div>
         </motion.footer>
       </div>
 

@@ -15,8 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NavSection } from '../types/assurance';
-
-const LOGO_SRC = '/src/assets/images/valence_brand_logo_1797230829682.jpg';
+import brandLogoImg from '../assets/images/valence_brand_logo_1797230829682.jpg';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -77,7 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="w-8 h-8 rounded-lg overflow-hidden border border-white/10 bg-[#15181C] flex items-center justify-center shrink-0 transition-transform duration-300 ease-out group-hover:scale-[1.04]">
             {!logoError ? (
               <img
-                src={LOGO_SRC}
+                src={brandLogoImg}
                 alt="Valence Logo"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoError(true)}
@@ -206,9 +205,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="mt-4 pt-2">
           <div className="rounded-xl bg-gradient-to-b from-white/[0.04] to-white/[0.015] border border-white/[0.06] px-4 py-3.5">
-            <div className="text-[11px] text-[#7E8696]">Built for</div>
-            <div className="text-[12.5px] font-semibold text-white mt-0.5">
-              Reliable AI Agents
+            <div className="text-[11px] text-[#7E8696]">Built with ❤️ for</div>
+            <div className="text-[12.5px] font-semibold text-white mt-0.5 tracking-tight">
+              Rishabh iTech
             </div>
           </div>
         </div>

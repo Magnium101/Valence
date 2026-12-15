@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Film, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { Film, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import {
   FILM_STORYBOARD,
   WALKTHROUGH_AUDIO_URL,
@@ -15,8 +15,6 @@ import type { ValenceWalkthroughFilmHandle } from './ValenceWalkthroughFilm';
 const LazyValenceWalkthroughFilm = lazy(() =>
   import('./ValenceWalkthroughFilm').then((m) => ({ default: m.ValenceWalkthroughFilm }))
 );
-
-export const VALENCE_FILM_URL = '/media/valence-showcase.mp4';
 
 function formatTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -171,14 +169,6 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={VALENCE_FILM_URL}
-              download="Valence-Walkthrough-Film-1080p.mp4"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.12] text-[12px] font-medium text-[#E4E7EE] hover:text-white whitespace-nowrap transition-colors"
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>Download MP4</span>
-            </a>
             <button
               type="button"
               onClick={onClose}

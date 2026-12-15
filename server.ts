@@ -42,7 +42,7 @@ const SAFE_PROJECT_ID_PATTERN = /^[a-zA-Z0-9_-]{2,128}$/;
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -145,17 +145,6 @@ async function startServer() {
 
     next();
   });
-
-  // Serve walkthrough audio/video with immutable browser caching & byte-range streaming in both dev & prod
-  app.use(
-    '/media',
-    express.static(path.resolve(__dirname, 'public/media'), {
-      maxAge: '365d',
-      immutable: true,
-      etag: true,
-      acceptRanges: true,
-    })
-  );
 
   // Public minimal service health (exposes no internal env or config diagnostics)
   app.get('/api/health', (_req, res) => {
