@@ -319,7 +319,17 @@ export function subscribeToUserWorkspace(params: {
     };
 
     for (const key of dirtyKeys) {
-      if (key === 'projects') mergedCache.projects = mergeCol<Project>('projects');
+      if (key === 'projects') {
+        mergedCache.projects = mergeCol<Project>('projects');
+        // Keep live access cache synced immediately whenever any project's memberEmails change
+        for (const proj of mergedCache.projects) {
+          liveProjectAccessCache.set(sanitizeId(proj.id), {
+            ownerId: sanitizeId(proj.ownerId),
+            memberEmails: normalizeEmailList(proj.memberEmails),
+            expiresAt: Date.now() + LIVE_ACCESS_TTL_MS,
+          });
+        }
+      }
       else if (key === 'agentVersions') mergedCache.agentVersions = mergeCol<AgentVersion>('agentVersions');
       else if (key === 'traces') mergedCache.traces = mergeCol<Trace>('traces');
       else if (key === 'testCases') mergedCache.testCases = mergeCol<TestCase>('testCases');
@@ -528,12 +538,13 @@ export async function upsertProjectPresence(params: {
   if (!auth.currentUser) return;
   const cleanProjectId = sanitizeId(params.projectId);
   const cleanUid = sanitizeId(params.uid);
+  const authEmail = (auth.currentUser.email || params.email || '').trim().toLowerCase();
   try {
     await setDoc(doc(db, 'projects', cleanProjectId, 'presence', cleanUid), {
       uid: cleanUid,
       projectId: cleanProjectId,
       displayName: clampString(params.displayName.trim() || 'Valence Member', 120),
-      email: clampString(params.email.trim().toLowerCase(), 254),
+      email: clampString(authEmail, 254),
       role: params.role,
       activeSection: params.activeSection,
       lastSeenAt: serverTimestamp(),
@@ -580,12 +591,13 @@ export async function recordProjectActivity(params: {
     const batch = writeBatch(db);
     const actRef = doc(db, 'projects', cleanProjectId, 'activities', actId);
 
+    const actorEmail = (auth.currentUser?.email || params.actor.email || '').trim().toLowerCase();
     const payload: Record<string, unknown> = {
       id: actId,
       projectId: cleanProjectId,
       actorUid: uid,
       actorName: clampString(params.actor.displayName || 'Valence Member', 120),
-      actorEmail: clampString(params.actor.email.trim().toLowerCase(), 254),
+      actorEmail: clampString(actorEmail, 254),
       actorRole: params.actor.role,
       actionType: params.actionType,
       entityType: params.entityType,
@@ -643,10 +655,11 @@ export async function saveProjectToCloud(
   }
 
   try {
+    const authOwnerEmail = (auth.currentUser?.email || project.ownerEmail || '').trim().toLowerCase();
     await setDoc(doc(db, 'projects', id), {
       id,
       ownerId: uid,
-      ownerEmail: clampString((project.ownerEmail || auth.currentUser?.email || '').trim().toLowerCase(), 254),
+      ownerEmail: clampString(authOwnerEmail, 254),
       ownerName: clampString(project.ownerName || actor?.displayName || 'Project Owner', 120),
       name: clampString(project.name, 120),
       description: clampString(project.description, 600),
@@ -791,6 +804,8 @@ export async function updateProjectCollaboratorsInCloud(params: {
       await batch.commit();
     }
 
+    invalidateLiveProjectAccessCache(cleanProjectId);
+
     await recordProjectActivity({
       projectId: cleanProjectId,
       actor: params.actor,
@@ -855,22 +870,48 @@ export async function saveAgentVersionToCloud(
   }
 }
 
+const LIVE_ACCESS_TTL_MS = 15_000;
+const liveProjectAccessCache = new Map<
+  string,
+  { ownerId: string; memberEmails: string[]; expiresAt: number }
+>();
+
+export function invalidateLiveProjectAccessCache(projectId?: string): void {
+  if (!projectId) {
+    liveProjectAccessCache.clear();
+    return;
+  }
+  liveProjectAccessCache.delete(sanitizeId(projectId));
+}
+
 async function fetchLiveProjectAccess(
   projectId: string,
   fallbackProject?: Project
 ): Promise<{ ownerId: string; memberEmails: string[] }> {
   const uid = auth.currentUser?.uid ?? '';
   const cleanProjectId = sanitizeId(projectId);
+  const now = Date.now();
+
+  const cached = liveProjectAccessCache.get(cleanProjectId);
+  if (cached && cached.expiresAt > now) {
+    return { ownerId: cached.ownerId, memberEmails: cached.memberEmails };
+  }
+
   try {
     const snap = await getDoc(doc(db, 'projects', cleanProjectId));
     if (snap.exists()) {
       const data = snap.data();
-      return {
+      const resolved = {
         ownerId: sanitizeId(String(data.ownerId || fallbackProject?.ownerId || uid)),
         memberEmails: normalizeEmailList(
           Array.isArray(data.memberEmails) ? (data.memberEmails as string[]) : fallbackProject?.memberEmails
         ),
       };
+      liveProjectAccessCache.set(cleanProjectId, {
+        ...resolved,
+        expiresAt: now + LIVE_ACCESS_TTL_MS,
+      });
+      return resolved;
     }
   } catch {
     // Fall back to in-memory project metadata if live lookup fails

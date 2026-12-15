@@ -14,11 +14,36 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { clearUserScopedBrowserCache } from './browserCache';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createOptimizedFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+          cacheSizeBytes: 40 * 1024 * 1024,
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createOptimizedFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -153,12 +178,13 @@ export async function updateAuthDisplayName(displayName: string): Promise<void> 
 }
 
 export async function signOutUser(): Promise<void> {
+  await clearUserScopedBrowserCache().catch(() => {});
   await signOut(auth);
 }
 
 export function userHasPasswordProvider(user: User | null): boolean {
-  if (!user) return false;
-  return user.providerData.some((p) => p.providerId === 'password');
+  if (!user || !Array.isArray(user.providerData)) return false;
+  return user.providerData.some((p) => p?.providerId === 'password');
 }
 
 export async function verifyCurrentLoginPassword(password: string): Promise<void> {

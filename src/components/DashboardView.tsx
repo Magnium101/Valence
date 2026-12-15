@@ -38,7 +38,7 @@ import {
   type Trace,
 } from '../types/assurance';
 
-const HERO_IMG_SRC = '/src/assets/images/valence_hero_core_1797230827066.jpg';
+import heroCoreImg from '../assets/images/valence_hero_core_1797230827066.jpg';
 
 interface DashboardViewProps {
   projects: Project[];
@@ -52,6 +52,7 @@ interface DashboardViewProps {
   onNavigate: (section: NavSection) => void;
   onInspectRun: (runId: string, projectId: string) => void;
   onInspectResult: (result: EvalResult) => void;
+  disableAnimations?: boolean;
 }
 
 const scoreToneColor = (score: number): string => {
@@ -67,7 +68,7 @@ const formatLatency = (ms: number): string => {
   return `${Math.round(ms)} ms`;
 };
 
-export const DashboardView: React.FC<DashboardViewProps> = ({
+export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   projects,
   agentVersions,
   traces,
@@ -79,6 +80,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onInspectRun,
   onInspectResult,
+  disableAnimations = false,
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
@@ -455,9 +457,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#101216] min-h-[228px] flex items-center shadow-[0_20px_50px_-24px_rgba(0,0,0,0.85)]">
         {!heroImgFailed ? (
           <img
-            src={HERO_IMG_SRC}
+            src={heroCoreImg}
             alt="Valence AI agent verification core and connected evaluation nodes"
             referrerPolicy="no-referrer"
+            decoding="async"
             onError={() => setHeroImgFailed(true)}
             className="absolute inset-0 w-full h-full object-cover object-right opacity-90"
           />
@@ -663,6 +666,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     decimals={1}
                     suffix="%"
                     resetKey={dashboardScope}
+                    disableAnimation={disableAnimations}
                   />
                 ) : (
                   '—'
@@ -678,7 +682,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
                   <YAxis hide domain={[0, 100]} />
-                  <Line type="monotone" dataKey="score" stroke="#D1D5DB" strokeWidth={1.6} dot={false} />
+                  <Line type="monotone" dataKey="score" stroke="#D1D5DB" strokeWidth={1.6} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -696,7 +700,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
-                <AnimatedNumber value={stats.totalRuns} resetKey={dashboardScope} />
+                <AnimatedNumber value={stats.totalRuns} resetKey={dashboardScope} disableAnimation={disableAnimations} />
               </div>
               <div className="text-[11px] text-[#8E96A5] truncate">Total Runs</div>
             </div>
@@ -706,7 +710,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
                   <YAxis hide domain={[0, 'dataMax']} />
-                  <Line type="monotone" dataKey="runs" stroke="#9CA3AF" strokeWidth={1.6} dot={false} />
+                  <Line type="monotone" dataKey="runs" stroke="#9CA3AF" strokeWidth={1.6} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -724,7 +728,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
-                <AnimatedNumber value={stats.totalTests} resetKey={dashboardScope} />
+                <AnimatedNumber value={stats.totalTests} resetKey={dashboardScope} disableAnimation={disableAnimations} />
               </div>
               <div className="text-[11px] text-[#8E96A5] truncate">Test Cases</div>
             </div>
@@ -734,7 +738,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
                   <YAxis hide domain={[0, sparkMaxTests]} />
-                  <Line type="monotone" dataKey="tests" stroke="#9CA3AF" strokeWidth={1.6} dot={false} />
+                  <Line type="monotone" dataKey="tests" stroke="#9CA3AF" strokeWidth={1.6} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -756,7 +760,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
-                <AnimatedNumber value={stats.totalPassed} resetKey={dashboardScope} />
+                <AnimatedNumber value={stats.totalPassed} resetKey={dashboardScope} disableAnimation={disableAnimations} />
               </div>
               <div className="text-[11px] text-[#8E96A5] truncate">Passed Checks</div>
             </div>
@@ -766,7 +770,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
                   <YAxis hide domain={[0, sparkMaxChecks]} />
-                  <Line type="monotone" dataKey="passed" stroke="#10B981" strokeWidth={1.6} dot={false} />
+                  <Line type="monotone" dataKey="passed" stroke="#10B981" strokeWidth={1.6} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -784,7 +788,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[20px] font-bold text-white leading-tight font-mono tabular-nums">
-                <AnimatedNumber value={stats.totalFailed} resetKey={dashboardScope} />
+                <AnimatedNumber value={stats.totalFailed} resetKey={dashboardScope} disableAnimation={disableAnimations} />
               </div>
               <div className="text-[11px] text-[#8E96A5] truncate">Failed Checks</div>
             </div>
@@ -794,7 +798,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={sparkData} margin={{ top: 3, right: 2, left: 2, bottom: 3 }}>
                   <YAxis hide domain={[0, sparkMaxChecks]} />
-                  <Line type="monotone" dataKey="failed" stroke="#EF4444" strokeWidth={1.6} dot={false} />
+                  <Line type="monotone" dataKey="failed" stroke="#EF4444" strokeWidth={1.6} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -883,6 +887,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     strokeWidth={2}
                     dot={{ r: 3.5, fill: '#F3F4F6', strokeWidth: 0 }}
                     activeDot={{ r: 5, fill: '#FFFFFF' }}
+                    isAnimationActive={!disableAnimations}
                   />
                   <Line
                     type="monotone"
@@ -892,6 +897,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     strokeWidth={2}
                     dot={{ r: 3.5, fill: '#34D399', strokeWidth: 0 }}
                     activeDot={{ r: 5, fill: '#34D399' }}
+                    isAnimationActive={!disableAnimations}
                   />
                 </LineChart>
               </ResponsiveContainer>
@@ -969,6 +975,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       decimals={1}
                       suffix="%"
                       resetKey={dashboardScope}
+                      disableAnimation={disableAnimations}
                     />
                   </span>
                   <span className="text-[11px] text-[#8E96A5]">
@@ -1243,4 +1250,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </section>
     </div>
   );
-};
+});
+
+DashboardView.displayName = 'DashboardView';

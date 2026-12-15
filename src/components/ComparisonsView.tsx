@@ -34,12 +34,14 @@ interface ComparisonsViewProps {
   activeProject: Project | undefined;
   evalRuns: EvalRun[];
   evalResults: EvalResult[];
+  precomputedComparison?: ComparisonSummary;
 }
 
 export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
   activeProject,
   evalRuns,
   evalResults,
+  precomputedComparison,
 }) => {
   const defaultBaseline =
     evalRuns.find((r) => r.agentVersionTag === 'v1.0')?.id ?? evalRuns[evalRuns.length - 1]?.id ?? '';
@@ -49,8 +51,10 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
   const [baselineId, setBaselineId] = useState<string>(defaultBaseline);
   const [candidateId, setCandidateId] = useState<string>(defaultCandidate);
   const [diffFilter, setDiffFilter] = useState<'all' | 'regression' | 'improvement' | 'unchanged_fail'>('all');
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [comparison, setComparison] = useState<ComparisonSummary | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(
+    precomputedComparison?.caseDiffs.find((d) => d.changeType === 'regression')?.testCaseId ?? null
+  );
+  const [comparison, setComparison] = useState<ComparisonSummary | null>(precomputedComparison ?? null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -66,6 +70,13 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
   const candidateRun = evalRuns.find((r) => r.id === candidateId);
 
   useEffect(() => {
+    if (precomputedComparison) {
+      setComparison(precomputedComparison);
+      const firstReg = precomputedComparison.caseDiffs.find((d) => d.changeType === 'regression');
+      setExpandedId(firstReg?.testCaseId ?? null);
+      setLoading(false);
+      return;
+    }
     if (!baselineRun || !candidateRun) {
       setComparison(null);
       return;
@@ -93,7 +104,7 @@ export const ComparisonsView: React.FC<ComparisonsViewProps> = ({
     return () => {
       active = false;
     };
-  }, [baselineRun, candidateRun, evalResults]);
+  }, [baselineRun, candidateRun, evalResults, precomputedComparison]);
 
   const filteredDiffs = useMemo(() => {
     if (!comparison) return [];

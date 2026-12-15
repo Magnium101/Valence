@@ -24,8 +24,7 @@ import {
 } from '../lib/firebase';
 import { createUserProfile, getUserProfile } from '../lib/firestoreRepo';
 import type { UserProfile } from '../types/assurance';
-
-const HERO_IMG_SRC = '/src/assets/images/valence_hero_core_1797230827066.jpg';
+import HERO_IMG_SRC from '../assets/images/valence_hero_core_1797230827066.jpg';
 
 export type AuthCardMode = 'login' | 'register' | 'forgot';
 

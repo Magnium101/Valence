@@ -34,6 +34,11 @@ interface ReportsViewProps {
   savedReports: SavedReport[];
   onSaveReport: (report: SavedReport) => void;
   onNotify?: (message: string, tone?: 'neutral' | 'success' | 'error') => void;
+  precomputedReport?: {
+    summary: string;
+    recommendations: string[];
+    comparison: ComparisonSummary | null;
+  };
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -46,6 +51,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   savedReports,
   onSaveReport,
   onNotify,
+  precomputedReport,
 }) => {
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const defaultTarget =
@@ -59,7 +65,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     summary: string;
     recommendations: string[];
     comparison: ComparisonSummary | null;
-  } | null>(null);
+  } | null>(precomputedReport ?? null);
 
   useEffect(() => {
     if (!evalRuns.some((r) => r.id === targetRunId)) {
@@ -77,13 +83,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     () => (targetRun ? evalResults.filter((r) => r.runId === targetRun.id) : []),
     [evalResults, targetRun]
   );
-
   const baselineResults = useMemo(
     () => (baselineRun ? evalResults.filter((r) => r.runId === baselineRun.id) : []),
     [evalResults, baselineRun]
   );
 
   useEffect(() => {
+    if (precomputedReport) {
+      setReportData(precomputedReport);
+      return;
+    }
     if (!targetRun) {
       setReportData(null);
       return;
@@ -102,7 +111,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return () => {
       active = false;
     };
-  }, [targetRun, targetResults, baselineRun, baselineResults]);
+  }, [targetRun, targetResults, baselineRun, baselineResults, precomputedReport]);
 
   const categoryScores = useMemo(() => {
     const map = new Map<TestCategory, { sum: number; total: number; passed: number }>();

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import heroCoreImg from '../assets/images/valence_hero_core_1797230827066.jpg';
 import type { ExecutionMethod, UserProfile } from '../types/assurance';
 import { LuxuryFilmModal, VALENCE_FILM_URL } from './LuxuryFilmModal';
 
@@ -286,9 +287,11 @@ export const DocsView: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-12 items-center">
           <div className="md:col-span-5 relative bg-[#090A0D] aspect-video md:aspect-auto md:h-full min-h-[180px] overflow-hidden">
             <img
-              src="/assets/aistudio/image_3f9cc220.png"
-              alt="Valence live workspace preview"
-              className="w-full h-full object-cover object-left-top opacity-75"
+              src={heroCoreImg}
+              alt="Valence guided product walkthrough preview"
+              loading="lazy"
+              decoding="async"
+              className="w-full h-full object-cover object-center opacity-80"
             />
             <div className="absolute inset-0 bg-gradient-to-r from-[#090A0D]/30 via-[#090A0D]/40 to-[#111318]" />
             <button
@@ -306,13 +309,13 @@ export const DocsView: React.FC = () => {
           <div className="md:col-span-7 p-5 sm:p-6 space-y-3">
             <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.2em] text-emerald-400">
               <Film className="w-3.5 h-3.5" />
-              <span>Product Film · 1080p · 1:08</span>
+              <span>Guided Product Film · 1080p · 3:02</span>
             </div>
             <h2 className="font-luxury text-[22px] text-white leading-tight">
-              Introducing Valence — Evaluate. Validate. Deploy with Confidence.
+              Inside Valence — Full Workspace Walkthrough
             </h2>
             <p className="text-[13px] text-[#9BA3B2] leading-relaxed">
-              A narrated walkthrough covering the live command center, trace-to-test synthesis, isolated AI judge scoring, version comparisons, and real-time team collaboration with 3-step revert.
+              A narrated, spotlight-guided tour of the real Valence interface across every tab—Dashboard, Projects &amp; Roles, Live Presence &amp; 3-Step Revert, Trace Explorer, Test Cases, Run Evaluations, Results Forensics, Comparisons, and Reports.
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
@@ -400,7 +403,7 @@ export const DocsView: React.FC = () => {
         </ol>
       </div>
 
-      <LuxuryFilmModal open={filmOpen} onClose={() => setFilmOpen(false)} />
+      {filmOpen && <LuxuryFilmModal open={filmOpen} onClose={() => setFilmOpen(false)} />}
     </div>
   );
 };

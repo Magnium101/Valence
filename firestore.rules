@@ -93,6 +93,40 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == ownerIdVal;
     }
 
+    function matchesProjectMembersAfter(projectId, data) {
+      let pData = getAfter(/databases/$(database)/documents/projects/$(projectId)).data;
+      return (
+        (!('memberEmails' in pData) || pData.memberEmails.size() == 0) &&
+        (!('memberEmails' in data) || data.memberEmails.size() == 0)
+      ) || (
+        'memberEmails' in pData &&
+        'memberEmails' in data &&
+        data.memberEmails == pData.memberEmails
+      );
+    }
+
+    function matchesProjectRoleData(pData, roleVal) {
+      return (pData.ownerId == request.auth.uid && roleVal == 'owner') ||
+        (pData.ownerId != request.auth.uid &&
+          'memberRoles' in pData &&
+          pData.memberRoles is map &&
+          userEmailLower() in pData.memberRoles &&
+          pData.memberRoles[userEmailLower()] == roleVal) ||
+        (pData.ownerId != request.auth.uid &&
+          (!('memberRoles' in pData) || !(userEmailLower() in pData.memberRoles)) &&
+          roleVal == 'viewer');
+    }
+
+    function matchesProjectRole(projectId, roleVal) {
+      return exists(/databases/$(database)/documents/projects/$(projectId)) &&
+        matchesProjectRoleData(get(/databases/$(database)/documents/projects/$(projectId)).data, roleVal);
+    }
+
+    function matchesProjectRoleAfter(projectId, roleVal) {
+      return existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
+        matchesProjectRoleData(getAfter(/databases/$(database)/documents/projects/$(projectId)).data, roleVal);
+    }
+
     // Query-provable list guard (Firestore static query analyzer requires direct `in` check without extra resource.data type predicates)
     function canListDoc(data) {
       return data.ownerId == request.auth.uid ||
@@ -309,6 +343,7 @@ service cloud.firestore {
         userId == request.auth.uid &&
         isValidUserProfile(incoming()) &&
         incoming().uid == userId &&
+        incoming().email.lower() == userEmailLower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -336,6 +371,7 @@ service cloud.firestore {
         isValidProject(incoming()) &&
         incoming().id == projectId &&
         incoming().ownerId == request.auth.uid &&
+        (!('ownerEmail' in incoming()) || incoming().ownerEmail == '' || incoming().ownerEmail.lower() == userEmailLower()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedAccount() &&
@@ -354,11 +390,13 @@ service cloud.firestore {
           // Action: Owner-only collaborator access management
           (
             isOwner(existing()) &&
+            (!('ownerEmail' in incoming()) || incoming().ownerEmail == '' || incoming().ownerEmail.lower() == userEmailLower()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'memberEmails', 'memberRoles', 'updatedAt'])
           ) ||
           // Action: Owner updating metadata + collaborator fields together
           (
             isOwner(existing()) &&
+            (!('ownerEmail' in incoming()) || incoming().ownerEmail == '' || incoming().ownerEmail.lower() == userEmailLower()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'name', 'description', 'domain', 'memberEmails', 'memberRoles', 'updatedAt'])
           )
         );
@@ -375,9 +413,11 @@ service cloud.firestore {
           incoming().id == activityId &&
           incoming().projectId == projectId &&
           incoming().actorUid == request.auth.uid &&
+          incoming().actorEmail.lower() == userEmailLower() &&
           incoming().reverted == false &&
           incoming().createdAt == request.time &&
-          canEditProjectAfter(projectId);
+          canEditProjectAfter(projectId) &&
+          matchesProjectRoleAfter(projectId, incoming().actorRole);
         allow update: if isVerifiedAccount() &&
           isValidId(projectId) &&
           isValidId(activityId) &&
@@ -430,8 +470,10 @@ service cloud.firestore {
           isValidProjectPresence(incoming()) &&
           incoming().uid == presenceUid &&
           incoming().projectId == projectId &&
+          incoming().email.lower() == userEmailLower() &&
           incoming().lastSeenAt == request.time &&
-          isProjectMember(projectId);
+          isProjectMember(projectId) &&
+          matchesProjectRole(projectId, incoming().role);
         allow update: if isVerifiedAccount() &&
           isValidId(projectId) &&
           isValidId(presenceUid) &&
@@ -439,8 +481,10 @@ service cloud.firestore {
           isValidProjectPresence(incoming()) &&
           incoming().uid == existing().uid &&
           incoming().projectId == existing().projectId &&
+          incoming().email.lower() == userEmailLower() &&
           incoming().lastSeenAt == request.time &&
           isProjectMember(projectId) &&
+          matchesProjectRole(projectId, incoming().role) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'activeSection', 'lastSeenAt']);
         allow delete: if isVerifiedAccount() &&
           isValidId(projectId) &&
@@ -459,7 +503,8 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         canEditProjectAfter(incoming().projectId) &&
-        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId) &&
+        matchesProjectMembersAfter(incoming().projectId, incoming());
       allow update: if isVerifiedAccount() &&
         isValidId(versionId) &&
         isValidAgentVersion(incoming()) &&
@@ -476,6 +521,7 @@ service cloud.firestore {
           (
             isProjectOwner(existing().projectId) &&
             incoming().updatedAt == existing().updatedAt &&
+            matchesProjectMembersAfter(existing().projectId, incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
           )
         );
@@ -491,7 +537,8 @@ service cloud.firestore {
         incoming().id == traceId &&
         incoming().createdAt == request.time &&
         canEditProjectAfter(incoming().projectId) &&
-        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId) &&
+        matchesProjectMembersAfter(incoming().projectId, incoming());
       allow update: if isVerifiedAccount() &&
         isValidId(traceId) &&
         isValidTrace(incoming()) &&
@@ -500,6 +547,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         isProjectOwner(existing().projectId) &&
+        matchesProjectMembersAfter(existing().projectId, incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails']);
       allow delete: if isVerifiedAccount() && isValidId(traceId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
@@ -514,7 +562,8 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         canEditProjectAfter(incoming().projectId) &&
-        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId) &&
+        matchesProjectMembersAfter(incoming().projectId, incoming());
       allow update: if isVerifiedAccount() &&
         isValidId(testCaseId) &&
         isValidTestCase(incoming()) &&
@@ -534,11 +583,13 @@ service cloud.firestore {
           (
             isProjectOwner(existing().projectId) &&
             incoming().updatedAt == request.time &&
+            matchesProjectMembersAfter(existing().projectId, incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inputPrompt', 'expectedBehavior', 'goldenAnswer', 'evaluationCriteria', 'category', 'severity', 'expectedOutcome', 'rules', 'tags', 'status', 'memberEmails', 'updatedAt'])
           ) ||
           (
             isProjectOwner(existing().projectId) &&
             incoming().updatedAt == existing().updatedAt &&
+            matchesProjectMembersAfter(existing().projectId, incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
           )
         );
@@ -554,7 +605,8 @@ service cloud.firestore {
         incoming().id == runId &&
         incoming().createdAt == request.time &&
         canEditProjectAfter(incoming().projectId) &&
-        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId) &&
+        matchesProjectMembersAfter(incoming().projectId, incoming());
       allow update: if isVerifiedAccount() &&
         isValidId(runId) &&
         isValidEvalRun(incoming()) &&
@@ -571,6 +623,7 @@ service cloud.firestore {
           ) ||
           (
             isProjectOwner(existing().projectId) &&
+            matchesProjectMembersAfter(existing().projectId, incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails'])
           )
         );
@@ -586,7 +639,8 @@ service cloud.firestore {
         incoming().id == resultId &&
         incoming().createdAt == request.time &&
         canEditProjectAfter(incoming().projectId) &&
-        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId) &&
+        matchesProjectMembersAfter(incoming().projectId, incoming());
       allow update: if isVerifiedAccount() &&
         isValidId(resultId) &&
         isValidEvalResult(incoming()) &&
@@ -595,6 +649,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         isProjectOwner(existing().projectId) &&
+        matchesProjectMembersAfter(existing().projectId, incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails']);
       allow delete: if isVerifiedAccount() && isValidId(resultId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }
@@ -608,7 +663,8 @@ service cloud.firestore {
         incoming().id == reportId &&
         incoming().createdAt == request.time &&
         canEditProjectAfter(incoming().projectId) &&
-        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId);
+        matchesProjectOwnerAfter(incoming().projectId, incoming().ownerId) &&
+        matchesProjectMembersAfter(incoming().projectId, incoming());
       allow update: if isVerifiedAccount() &&
         isValidId(reportId) &&
         isValidReport(incoming()) &&
@@ -617,6 +673,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         isProjectOwner(existing().projectId) &&
+        matchesProjectMembersAfter(existing().projectId, incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails']);
       allow delete: if isVerifiedAccount() && isValidId(reportId) && (existing().ownerId == request.auth.uid || canEditProject(existing().projectId));
     }

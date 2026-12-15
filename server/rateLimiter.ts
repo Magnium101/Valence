@@ -53,7 +53,23 @@ const BUCKET_CONFIGS: Readonly<Record<RateLimitBucket, BucketConfig>> = Object.f
 });
 
 const MAX_STORE_KEYS = 20_000;
+const MAX_BUCKET_WINDOW_MS = 10 * 60 * 1000;
 const slidingWindows = new Map<string, number[]>();
+
+// Periodic lightweight sweep so idle IP/user entries never linger in RAM
+const pruneTimer = setInterval(() => {
+  if (slidingWindows.size === 0) return;
+  const now = Date.now();
+  for (const [key, timestamps] of slidingWindows.entries()) {
+    const active = timestamps.filter((t) => now - t < MAX_BUCKET_WINDOW_MS);
+    if (active.length === 0) {
+      slidingWindows.delete(key);
+    } else if (active.length !== timestamps.length) {
+      slidingWindows.set(key, active);
+    }
+  }
+}, 5 * 60 * 1000);
+pruneTimer.unref?.();
 
 function getNormalizedClientIp(req: Request): string {
   const raw = req.ip || req.socket?.remoteAddress || 'unknown';

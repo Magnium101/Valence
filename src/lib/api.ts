@@ -1,4 +1,9 @@
 import { auth } from './firebase';
+import {
+  fetchWithResilientRetry,
+  fingerprintPayload,
+  withBrowserCache,
+} from './browserCache';
 import type {
   AgentVersion,
   ComparisonSummary,
@@ -83,9 +88,16 @@ async function parseErrorAndNotify(res: Response, fallbackMessage: string): Prom
 }
 
 export async function fetchServerHealth(): Promise<ServerHealth> {
-  const res = await fetch('/api/health');
-  if (!res.ok) throw new Error('Service health unavailable.');
-  return res.json();
+  return withBrowserCache(
+    'public:server-health',
+    60_000,
+    async () => {
+      const res = await fetchWithResilientRetry('/api/health');
+      if (!res.ok) throw new Error('Service health unavailable.');
+      return res.json();
+    },
+    { persist: false, scope: 'public' }
+  );
 }
 
 export type AuthOtpPurpose = 'registration' | 'password_reset';
@@ -225,7 +237,7 @@ export async function validateTracesApi(
   sourceFile: string
 ): Promise<{ valid: boolean; errors: { path: string; message: string }[]; normalizedTraces: Trace[] }> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/traces/validate', {
+  const res = await fetchWithResilientRetry('/api/traces/validate', {
     method: 'POST',
     headers,
     body: JSON.stringify({ payload, projectId, sourceFile }),
@@ -248,7 +260,7 @@ export async function generateTestsFromTracesApi(
   preferredMode: ExecutionMethod
 ): Promise<{ testCases: TestCase[]; method: ExecutionMethod }> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/traces/generate-tests', {
+  const res = await fetchWithResilientRetry('/api/traces/generate-tests', {
     method: 'POST',
     headers,
     body: JSON.stringify({ traces, projectId, preferredMode }),
@@ -266,9 +278,80 @@ export async function runEvalCaseApi(params: {
   projectId: string;
   ownerId: string;
   preferredMode: ExecutionMethod;
-}): Promise<{ result: EvalResult; fallbackReason?: string }> {
+}): Promise<{ result: EvalResult; fallbackReason?: string; fromCache?: boolean }> {
+  // Deterministic engine outputs are pure functions of (testCase + agentVersion); cache them in L1+L2 IDB
+  // to counter network throttling during repeat suites while still minting unique run/result IDs.
+  if (params.preferredMode === 'deterministic_fallback') {
+    const cacheKey = `eval-det:${fingerprintPayload({
+      tc: {
+        id: params.testCase.id,
+        name: params.testCase.name,
+        category: params.testCase.category,
+        severity: params.testCase.severity,
+        inputPrompt: params.testCase.inputPrompt,
+        expectedBehavior: params.testCase.expectedBehavior,
+        goldenAnswer: params.testCase.goldenAnswer,
+        evaluationCriteria: params.testCase.evaluationCriteria,
+        expectedOutcome: params.testCase.expectedOutcome,
+        rules: params.testCase.rules,
+      },
+      av: {
+        id: params.agentVersion.id,
+        versionTag: params.agentVersion.versionTag,
+        modelName: params.agentVersion.modelName,
+        systemPrompt: params.agentVersion.systemPrompt,
+        policyRules: params.agentVersion.policyRules,
+        behaviorProfile: params.agentVersion.behaviorProfile,
+      },
+    })}`;
+
+    let fetchedFresh = false;
+    const cached = await withBrowserCache(
+      cacheKey,
+      15 * 60_000,
+      async () => {
+        fetchedFresh = true;
+        const headers = await getAuthHeaders();
+        const res = await fetchWithResilientRetry('/api/eval/run-case', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            testCase: params.testCase,
+            agentVersion: params.agentVersion,
+            runId: params.runId,
+            projectId: params.projectId,
+            preferredMode: params.preferredMode,
+          }),
+        });
+        if (!res.ok) {
+          throw await parseErrorAndNotify(res, 'Unable to execute this scenario right now.');
+        }
+        return (await res.json()) as { result: EvalResult; fallbackReason?: string };
+      },
+      { persist: true, scope: 'user' }
+    );
+
+    if (fetchedFresh) {
+      return cached;
+    }
+
+    return {
+      ...cached,
+      fromCache: true,
+      result: {
+        ...cached.result,
+        id: `res_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        runId: params.runId,
+        projectId: params.projectId,
+        ownerId: params.ownerId,
+        createdAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  // Live Gemini evaluations always execute fresh against the server, with automatic backoff on network hiccups
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/eval/run-case', {
+  const res = await fetchWithResilientRetry('/api/eval/run-case', {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -291,16 +374,30 @@ export async function compareRunsApi(params: {
   candidateRun: EvalRun;
   candidateResults: EvalResult[];
 }): Promise<ComparisonSummary> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/eval/compare', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    throw await parseErrorAndNotify(res, 'Unable to compare evaluation runs right now.');
-  }
-  return res.json();
+  const key = `compare:${fingerprintPayload({
+    bId: params.baselineRun.id,
+    cId: params.candidateRun.id,
+    bScores: params.baselineResults.map((r) => [r.id, r.testCaseId, r.combinedScore, r.finalVerdict]),
+    cScores: params.candidateResults.map((r) => [r.id, r.testCaseId, r.combinedScore, r.finalVerdict]),
+  })}`;
+
+  return withBrowserCache(
+    key,
+    30 * 60_000,
+    async () => {
+      const headers = await getAuthHeaders();
+      const res = await fetchWithResilientRetry('/api/eval/compare', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      if (!res.ok) {
+        throw await parseErrorAndNotify(res, 'Unable to compare evaluation runs right now.');
+      }
+      return res.json();
+    },
+    { persist: true, scope: 'user' }
+  );
 }
 
 export async function generateReportApi(params: {
@@ -309,14 +406,28 @@ export async function generateReportApi(params: {
   baselineRun?: EvalRun;
   baselineResults?: EvalResult[];
 }): Promise<{ summary: string; recommendations: string[]; comparison: ComparisonSummary | null }> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/reports/generate', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    throw await parseErrorAndNotify(res, 'Unable to compile the assurance report right now.');
-  }
-  return res.json();
+  const key = `report:${fingerprintPayload({
+    tId: params.targetRun.id,
+    bId: params.baselineRun?.id ?? '',
+    tScores: params.targetResults.map((r) => [r.id, r.combinedScore, r.finalVerdict]),
+    bScores: (params.baselineResults ?? []).map((r) => [r.id, r.combinedScore, r.finalVerdict]),
+  })}`;
+
+  return withBrowserCache(
+    key,
+    30 * 60_000,
+    async () => {
+      const headers = await getAuthHeaders();
+      const res = await fetchWithResilientRetry('/api/reports/generate', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      if (!res.ok) {
+        throw await parseErrorAndNotify(res, 'Unable to compile the assurance report right now.');
+      }
+      return res.json();
+    },
+    { persist: true, scope: 'user' }
+  );
 }

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { gzip } from 'zlib';
 import { hasGeminiApiKey } from './server/geminiClient.ts';
 import { evaluateDeterministicRules } from './server/ruleEvaluator.ts';
 import { runSampleAgent } from './server/sampleAgent.ts';
@@ -43,6 +44,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     // Allow Firebase OAuth popup window communication cleanly on localhost & deployed origins
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
@@ -50,8 +52,55 @@ async function startServer() {
 
   app.use(express.json({ limit: '5mb' }));
 
+  // Prevent intermediate proxies from caching authenticated API or OTP responses + gzip payloads > 1 KB
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEncoding)) {
+      next();
+      return;
+    }
+
+    const originalJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      const payload = JSON.stringify(body);
+      if (!payload || payload.length < 1024) {
+        return originalJson(body);
+      }
+
+      gzip(Buffer.from(payload, 'utf8'), { level: 6 }, (err, compressed) => {
+        if (err || res.headersSent) {
+          if (!res.headersSent) {
+            originalJson(body);
+          }
+          return;
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.end(compressed);
+      });
+      return res;
+    }) as typeof res.json;
+
+    next();
+  });
+
+  // Serve walkthrough audio/video with immutable browser caching & byte-range streaming in both dev & prod
+  app.use(
+    '/media',
+    express.static(path.resolve(__dirname, 'public/media'), {
+      maxAge: '365d',
+      immutable: true,
+      etag: true,
+      acceptRanges: true,
+    })
+  );
+
   // Public minimal service health (exposes no internal env or config diagnostics)
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=30');
     res.json({
       status: 'ok',
       aiEngineReady: hasGeminiApiKey(),
@@ -301,16 +350,31 @@ async function startServer() {
           preferredMode?: ExecutionMethod;
         };
 
-        if (!testCase || !agentVersion || typeof testCase.inputPrompt !== 'string') {
+        if (
+          !testCase ||
+          !agentVersion ||
+          typeof testCase.inputPrompt !== 'string' ||
+          testCase.inputPrompt.trim().length === 0 ||
+          testCase.inputPrompt.length > 4000 ||
+          typeof agentVersion.systemPrompt !== 'string' ||
+          agentVersion.systemPrompt.length > 8000
+        ) {
           res.status(400).json({ error: 'Both a valid test case and agent version are required.' });
           return;
         }
+
+        const safeAgentVersion: AgentVersion = {
+          ...agentVersion,
+          policyRules: Array.isArray(agentVersion.policyRules)
+            ? agentVersion.policyRules.slice(0, 25).map((r) => String(r).slice(0, 240))
+            : [],
+        };
 
         const mode: ExecutionMethod =
           preferredMode === 'deterministic_fallback' ? 'deterministic_fallback' : 'live_gemini';
 
         // Step 1: Execute Sample Agent
-        const agentOut = await runSampleAgent(testCase.inputPrompt, agentVersion, mode);
+        const agentOut = await runSampleAgent(testCase.inputPrompt, safeAgentVersion, mode);
 
         // Step 2: Run Deterministic Rule Checks
         const ruleEval = evaluateDeterministicRules(testCase, agentOut.response);
@@ -391,15 +455,22 @@ async function startServer() {
           candidateRun?: EvalRun;
           candidateResults?: EvalResult[];
         };
-        if (!baselineRun || !candidateRun) {
+        if (
+          !baselineRun ||
+          !candidateRun ||
+          typeof baselineRun.id !== 'string' ||
+          typeof candidateRun.id !== 'string'
+        ) {
           res.status(400).json({ error: 'Both baseline and candidate runs are required.' });
           return;
         }
+        const safeBaselineResults = Array.isArray(baselineResults) ? baselineResults.slice(0, 250) : [];
+        const safeCandidateResults = Array.isArray(candidateResults) ? candidateResults.slice(0, 250) : [];
         const comparison = compareEvaluationRuns(
           baselineRun,
-          baselineResults ?? [],
+          safeBaselineResults,
           candidateRun,
-          candidateResults ?? []
+          safeCandidateResults
         );
         res.json(comparison);
       } catch (err) {
@@ -422,15 +493,17 @@ async function startServer() {
           baselineRun?: EvalRun;
           baselineResults?: EvalResult[];
         };
-        if (!targetRun) {
+        if (!targetRun || typeof targetRun.id !== 'string') {
           res.status(400).json({ error: 'Select an evaluation run to generate a report.' });
           return;
         }
+        const safeTargetResults = Array.isArray(targetResults) ? targetResults.slice(0, 250) : [];
+        const safeBaselineResults = Array.isArray(baselineResults) ? baselineResults.slice(0, 250) : [];
         const comparison =
-          baselineRun && baselineResults
-            ? compareEvaluationRuns(baselineRun, baselineResults, targetRun, targetResults ?? [])
+          baselineRun && typeof baselineRun.id === 'string' && Array.isArray(baselineResults)
+            ? compareEvaluationRuns(baselineRun, safeBaselineResults, targetRun, safeTargetResults)
             : null;
-        const report = buildReportRecommendations(targetRun, targetResults ?? [], comparison);
+        const report = buildReportRecommendations(targetRun, safeTargetResults, comparison);
         res.json({ ...report, comparison });
       } catch (err) {
         console.error('Error in /api/reports/generate:', err);

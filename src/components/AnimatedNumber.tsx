@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 
 interface AnimatedNumberProps {
   value: number;
@@ -8,46 +8,66 @@ interface AnimatedNumberProps {
   durationMs?: number;
   resetKey?: string | number;
   className?: string;
+  disableAnimation?: boolean;
 }
 
-export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
+function formatNumber(val: number, decimals: number): string {
+  return decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
+}
+
+/**
+ * Zero-re-render numeric counter: animates textContent directly via ref inside rAF
+ * instead of calling React setState 60 times per second across every KPI card.
+ */
+export const AnimatedNumber: React.FC<AnimatedNumberProps> = React.memo(({
   value,
   decimals = 0,
   prefix = '',
   suffix = '',
-  durationMs = 760,
+  durationMs = 680,
   resetKey,
   className = '',
+  disableAnimation = false,
 }) => {
   const safeTarget = Number.isFinite(value) ? value : 0;
-  const [display, setDisplay] = useState<number>(0);
+  const valueRef = useRef<HTMLSpanElement | null>(null);
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const node = valueRef.current;
+    if (!node) return;
 
-    if (prefersReduced || durationMs <= 0) {
-      setDisplay(safeTarget);
+    const prefersReduced =
+      disableAnimation ||
+      durationMs <= 0 ||
+      (typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    if (prefersReduced) {
+      node.textContent = formatNumber(safeTarget, decimals);
       return;
     }
 
     const startTime = performance.now();
-    const startVal = 0;
+    let lastRendered = '';
 
     const tick = (now: number) => {
       const elapsed = now - startTime;
       const progress = Math.min(1, elapsed / durationMs);
       // Ease-out cubic for quiet luxury deceleration
       const eased = 1 - Math.pow(1 - progress, 3);
-      setDisplay(startVal + (safeTarget - startVal) * eased);
+      const nextText = formatNumber(safeTarget * eased, decimals);
+
+      if (nextText !== lastRendered) {
+        node.textContent = nextText;
+        lastRendered = nextText;
+      }
 
       if (progress < 1) {
         rafRef.current = window.requestAnimationFrame(tick);
       } else {
-        setDisplay(safeTarget);
+        node.textContent = formatNumber(safeTarget, decimals);
       }
     };
 
@@ -55,20 +75,18 @@ export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
     return () => {
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
       }
     };
-  }, [safeTarget, durationMs, resetKey]);
-
-  const formatted =
-    decimals > 0
-      ? display.toFixed(decimals)
-      : String(Math.round(display));
+  }, [safeTarget, decimals, durationMs, resetKey, disableAnimation]);
 
   return (
     <span className={`tabular-nums ${className}`}>
       {prefix}
-      {formatted}
+      <span ref={valueRef}>{formatNumber(safeTarget, decimals)}</span>
       {suffix}
     </span>
   );
-};
+});
+
+AnimatedNumber.displayName = 'AnimatedNumber';

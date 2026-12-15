@@ -501,16 +501,28 @@ function ValenceApp() {
     return () => unsub();
   }, [user, activeProject?.id, showToast]);
 
-  // Real-time subscription to Active Project's Online Presence + Sparse Heartbeat
+  // Keep latest presence metadata in a ref so tab switches never tear down the Firestore presence listener
+  const presenceMetaRef = useRef({
+    displayName: resolvedDisplayName,
+    email: (user?.email || userProfile?.email || '').trim().toLowerCase(),
+    role: activeProjectRole,
+    activeSection,
+  });
+  presenceMetaRef.current = {
+    displayName: resolvedDisplayName,
+    email: (user?.email || userProfile?.email || '').trim().toLowerCase(),
+    role: activeProjectRole,
+    activeSection,
+  };
+
+  // Real-time subscription to Active Project's Online Presence (persists smoothly across tab switches)
   useEffect(() => {
-    if (!user || !activeProject?.id || !activeProjectRole) {
+    const uid = user?.uid;
+    const projectId = activeProject?.id;
+    if (!uid || !projectId || !activeProjectRole) {
       setProjectPresence([]);
       return;
     }
-
-    const projectId = activeProject.id;
-    const uid = user.uid;
-    const email = (user.email || userProfile?.email || '').trim().toLowerCase();
 
     const unsubPresence = subscribeToProjectPresence(
       projectId,
@@ -519,13 +531,16 @@ function ValenceApp() {
     );
 
     const publishPresence = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const meta = presenceMetaRef.current;
+      if (!meta.role) return;
       upsertProjectPresence({
         projectId,
         uid,
-        displayName: resolvedDisplayName,
-        email,
-        role: activeProjectRole,
-        activeSection,
+        displayName: meta.displayName,
+        email: meta.email,
+        role: meta.role,
+        activeSection: meta.activeSection,
       });
     };
 
@@ -542,14 +557,30 @@ function ValenceApp() {
       document.removeEventListener('visibilitychange', handleVisibility);
       unsubPresence();
     };
-  }, [
-    user,
-    userProfile?.email,
-    activeProject?.id,
-    activeProjectRole,
-    activeSection,
-    resolvedDisplayName,
-  ]);
+  }, [user?.uid, activeProject?.id, activeProjectRole]);
+
+  // Debounced presence section update (rapidly clicking sidebar tabs coalesces into 1 write instead of N)
+  useEffect(() => {
+    const uid = user?.uid;
+    const projectId = activeProject?.id;
+    if (!uid || !projectId || !activeProjectRole) return;
+
+    const timer = window.setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const meta = presenceMetaRef.current;
+      if (!meta.role) return;
+      upsertProjectPresence({
+        projectId,
+        uid,
+        displayName: meta.displayName,
+        email: meta.email,
+        role: meta.role,
+        activeSection: meta.activeSection,
+      });
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [activeSection, user?.uid, activeProject?.id, activeProjectRole]);
 
   // Clean up presence doc only when switching away from a project or unmounting
   const prevPresenceProjectRef = useRef<string | null>(null);
@@ -586,6 +617,10 @@ function ValenceApp() {
   const projectSavedReports = useMemo(
     () => savedReports.filter((rep) => rep.projectId === activeProjectId),
     [savedReports, activeProjectId]
+  );
+  const revertibleCount = useMemo(
+    () => projectActivities.filter((a) => a.revertible && !a.reverted).length,
+    [projectActivities]
   );
 
   // Reconcile open forensics drawer & selected evaluation run when a teammate reverts or deletes records
@@ -1223,9 +1258,12 @@ function ValenceApp() {
               <LivePresenceBar
                 presenceList={projectPresence}
                 currentUserId={user.uid}
+                currentUserDisplayName={resolvedDisplayName}
+                currentUserEmail={user.email || ''}
+                activeSection={activeSection}
                 userRole={activeProjectRole}
                 projectName={activeProject.name}
-                revertibleCount={projectActivities.filter((a) => a.revertible && !a.reverted).length}
+                revertibleCount={revertibleCount}
                 onOpenTimeline={() => setTimelineDrawerOpen(true)}
               />
             )}

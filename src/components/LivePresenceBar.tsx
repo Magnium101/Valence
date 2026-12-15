@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Eye, History } from 'lucide-react';
 import { MAX_REVERTIBLE_CHANGES } from '../lib/firestoreRepo';
 import {
   SECTION_LABELS,
+  type NavSection,
   type ProjectPresence,
   type ProjectRole,
 } from '../types/assurance';
@@ -10,6 +11,9 @@ import {
 interface LivePresenceBarProps {
   presenceList: ProjectPresence[];
   currentUserId: string;
+  currentUserDisplayName?: string;
+  currentUserEmail?: string;
+  activeSection?: NavSection;
   userRole: ProjectRole | null;
   projectName?: string;
   revertibleCount?: number;
@@ -42,6 +46,9 @@ function toneForUid(uid: string): string {
 export const LivePresenceBar: React.FC<LivePresenceBarProps> = ({
   presenceList,
   currentUserId,
+  currentUserDisplayName,
+  currentUserEmail,
+  activeSection = 'dashboard',
   userRole,
   projectName,
   revertibleCount = 0,
@@ -77,23 +84,44 @@ export const LivePresenceBar: React.FC<LivePresenceBarProps> = ({
   }, [open]);
 
   const activeUsers = useMemo(() => {
-    return presenceList
-      .filter((p) => {
-        const ts = Date.parse(p.lastSeenAt);
-        if (Number.isNaN(ts)) return false;
-        return nowMs - ts <= PRESENCE_STALE_MS;
-      })
-      .sort((a, b) => {
-        if (a.uid === currentUserId) return 1;
-        if (b.uid === currentUserId) return -1;
-        return a.displayName.localeCompare(b.displayName);
-      });
-  }, [presenceList, currentUserId, nowMs]);
+    const fresh = presenceList.filter((p) => {
+      const ts = Date.parse(p.lastSeenAt);
+      if (Number.isNaN(ts)) return false;
+      return nowMs - ts <= PRESENCE_STALE_MS;
+    });
 
-  const otherTeammates = useMemo(
-    () => activeUsers.filter((p) => p.uid !== currentUserId),
-    [activeUsers, currentUserId]
-  );
+    const hasSelf = fresh.some((p) => p.uid === currentUserId);
+    const combined: ProjectPresence[] = hasSelf
+      ? fresh
+      : [
+          ...fresh,
+          {
+            uid: currentUserId,
+            projectId: '',
+            displayName: currentUserDisplayName?.trim() || 'You',
+            email: currentUserEmail || '',
+            role: userRole ?? 'owner',
+            activeSection,
+            lastSeenAt: new Date(nowMs).toISOString(),
+          },
+        ];
+
+    return combined.sort((a, b) => {
+      if (a.uid === currentUserId) return 1;
+      if (b.uid === currentUserId) return -1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [
+    presenceList,
+    currentUserId,
+    currentUserDisplayName,
+    currentUserEmail,
+    userRole,
+    activeSection,
+    nowMs,
+  ]);
+
+  const liveCount = activeUsers.length;
 
   return (
     <div ref={containerRef} className="relative flex items-center gap-2 shrink-0">
@@ -107,58 +135,56 @@ export const LivePresenceBar: React.FC<LivePresenceBarProps> = ({
         </span>
       )}
 
-      {otherTeammates.length > 0 && (
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          title={`${otherTeammates.length} teammate${otherTeammates.length > 1 ? 's' : ''} live in ${projectName || 'this project'}`}
-          className={`group inline-flex items-center gap-2.5 h-9 pl-3 pr-2.5 rounded-full bg-gradient-to-b from-[#171C22] to-[#111419] border transition-all duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] cursor-pointer ${
-            open
-              ? 'border-emerald-400/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_20px_-4px_rgba(52,211,153,0.35)]'
-              : 'border-emerald-400/20 hover:border-emerald-400/40 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_18px_-6px_rgba(52,211,153,0.3)]'
-          }`}
-        >
-          {/* Layered Live Emerald Beacon */}
-          <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400/55 animate-ping motion-reduce:animate-none" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
-          </span>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        title={`${liveCount} ${liveCount === 1 ? 'member' : 'members'} live in ${projectName || 'this project'}`}
+        className={`group inline-flex items-center gap-2.5 h-9 pl-3 pr-2.5 rounded-full bg-gradient-to-b from-[#171C22] to-[#111419] border transition-all duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] cursor-pointer ${
+          open
+            ? 'border-emerald-400/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_20px_-4px_rgba(52,211,153,0.35)]'
+            : 'border-emerald-400/20 hover:border-emerald-400/40 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_18px_-6px_rgba(52,211,153,0.3)]'
+        }`}
+      >
+        {/* Layered Live Emerald Beacon */}
+        <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center" aria-hidden="true">
+          <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400/55 animate-ping motion-reduce:animate-none" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+        </span>
 
-          {/* Overlapping Collaborator Avatars */}
-          <div className="flex items-center -space-x-1.5">
-            {otherTeammates.slice(0, 3).map((mate) => (
-              <span
-                key={mate.uid}
-                className={`w-[22px] h-[22px] rounded-full border text-[9.5px] font-semibold flex items-center justify-center ring-2 ring-[#12151B] ${toneForUid(
-                  mate.uid
-                )}`}
-              >
-                {getInitials(mate.displayName)}
-              </span>
-            ))}
-            {otherTeammates.length > 3 && (
-              <span className="w-[22px] h-[22px] rounded-full bg-white/[0.10] border border-white/15 text-[9.5px] font-mono tabular-nums text-white flex items-center justify-center ring-2 ring-[#12151B]">
-                +{otherTeammates.length - 3}
-              </span>
-            )}
-          </div>
-
-          <span className="hidden lg:inline-flex items-center gap-1.5 text-[12px] font-medium text-[#E4E9F0] whitespace-nowrap">
-            <span className="h-3 w-px bg-white/[0.10]" aria-hidden="true" />
-            <span className="font-mono tabular-nums text-emerald-300 font-semibold">
-              {otherTeammates.length}
+        {/* Overlapping Active Member Avatars */}
+        <div className="flex items-center -space-x-1.5">
+          {activeUsers.slice(0, 3).map((mate) => (
+            <span
+              key={mate.uid}
+              className={`w-[22px] h-[22px] rounded-full border text-[9.5px] font-semibold flex items-center justify-center ring-2 ring-[#12151B] ${toneForUid(
+                mate.uid
+              )}`}
+            >
+              {getInitials(mate.displayName)}
             </span>
-            <span className="text-[#9BA3B2] group-hover:text-[#D1D6DF] transition-colors">live</span>
-          </span>
+          ))}
+          {liveCount > 3 && (
+            <span className="w-[22px] h-[22px] rounded-full bg-white/[0.10] border border-white/15 text-[9.5px] font-mono tabular-nums text-white flex items-center justify-center ring-2 ring-[#12151B]">
+              +{liveCount - 3}
+            </span>
+          )}
+        </div>
 
-          <ChevronDown
-            className={`w-3.5 h-3.5 text-[#7E8696] group-hover:text-[#C8CFD9] transition-transform duration-200 ${
-              open ? 'rotate-180 text-emerald-300' : ''
-            }`}
-          />
-        </button>
-      )}
+        <span className="hidden lg:inline-flex items-center gap-1.5 text-[12px] font-medium text-[#E4E9F0] whitespace-nowrap">
+          <span className="h-3 w-px bg-white/[0.10]" aria-hidden="true" />
+          <span className="font-mono tabular-nums text-emerald-300 font-semibold">
+            {liveCount}
+          </span>
+          <span className="text-[#9BA3B2] group-hover:text-[#D1D6DF] transition-colors">live</span>
+        </span>
+
+        <ChevronDown
+          className={`w-3.5 h-3.5 text-[#7E8696] group-hover:text-[#C8CFD9] transition-transform duration-200 ${
+            open ? 'rotate-180 text-emerald-300' : ''
+          }`}
+        />
+      </button>
 
       {open && activeUsers.length > 0 && (
         <div className="absolute right-0 top-12 w-[316px] rounded-2xl bg-[#101318]/95 backdrop-blur-xl border border-white/[0.11] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.06)] z-50 overflow-hidden">

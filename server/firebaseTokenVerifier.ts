@@ -121,8 +121,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<VerifiedFire
     payload.aud !== FIREBASE_PROJECT_ID ||
     payload.iss !== expectedIssuer ||
     typeof payload.sub !== 'string' ||
-    payload.sub.length === 0 ||
-    payload.sub.length > 128 ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.sub) ||
     typeof payload.exp !== 'number' ||
     payload.exp <= nowSec ||
     typeof payload.iat !== 'number' ||
