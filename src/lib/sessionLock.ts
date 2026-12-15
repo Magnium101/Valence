@@ -11,7 +11,6 @@ import {
   runTransaction,
   serverTimestamp,
   Timestamp,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -27,7 +26,7 @@ const TAB_SESSION_STORAGE_KEY = 'valence:tab-session-id';
 const BROWSER_ID_STORAGE_KEY = 'valence:browser-id';
 
 function generateToken(prefix: string): string {
-  const bytes = new Uint8Array(12);
+  const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     crypto.getRandomValues(bytes);
   } else {
@@ -63,6 +62,20 @@ export function getTabSessionId(): string {
     cachedTabSessionId = generateToken('tab');
     return cachedTabSessionId;
   }
+}
+
+/**
+ * Rotates the per-tab session ID after a forced eviction or sign-out to prevent session fixation.
+ */
+export function rotateTabSessionId(): string {
+  const fresh = generateToken('tab');
+  cachedTabSessionId = fresh;
+  try {
+    window.sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, fresh);
+  } catch {
+    // Ignore storage restrictions
+  }
+  return fresh;
 }
 
 /**
@@ -165,10 +178,15 @@ function mapSessionDoc(uid: string, data: Record<string, unknown>): UserSessionR
     }
   }
 
+  const rawVersion = typeof data.sessionVersion === 'number' && Number.isInteger(data.sessionVersion)
+    ? data.sessionVersion
+    : 0;
+
   return {
     uid: typeof data.uid === 'string' ? data.uid : uid,
     activeSessionId: typeof data.activeSessionId === 'string' ? data.activeSessionId : '',
     browserId: typeof data.browserId === 'string' ? data.browserId : '',
+    sessionVersion: rawVersion,
     deviceLabel: typeof data.deviceLabel === 'string' ? data.deviceLabel : 'Another Device',
     activeRun,
     startedAt: startedDate.toISOString(),
@@ -194,7 +212,6 @@ export async function fetchUserSessionLock(uid: string): Promise<UserSessionReco
     if (!snap.exists()) return null;
     return mapSessionDoc(safeUid, snap.data() as Record<string, unknown>);
   } catch {
-    // Fallback to standard getDoc if momentarily offline
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) return null;
@@ -205,24 +222,35 @@ export async function fetchUserSessionLock(uid: string): Promise<UserSessionReco
   }
 }
 
+export interface SessionSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 /**
- * Single lightweight document listener (~300 bytes) for real-time eviction & live conflict updates.
+ * Single lightweight document listener (~300 bytes) with metadata awareness so callers
+ * NEVER self-evict on stale local IndexedDB cache echoes during a fresh takeover.
  */
 export function subscribeUserSessionLock(
   uid: string,
-  onUpdate: (session: UserSessionRecord | null) => void,
+  onUpdate: (session: UserSessionRecord | null, meta: SessionSnapshotMeta) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const safeUid = sanitizeId(uid);
   const ref = doc(db, 'userSessions', safeUid);
   return onSnapshot(
     ref,
+    { includeMetadataChanges: true },
     (snap) => {
+      const meta: SessionSnapshotMeta = {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      };
       if (!snap.exists()) {
-        onUpdate(null);
+        onUpdate(null, meta);
         return;
       }
-      onUpdate(mapSessionDoc(safeUid, snap.data() as Record<string, unknown>));
+      onUpdate(mapSessionDoc(safeUid, snap.data() as Record<string, unknown>), meta);
     },
     (err) => {
       onError?.(err);
@@ -230,93 +258,125 @@ export function subscribeUserSessionLock(
   );
 }
 
+export interface ClaimedSessionLock {
+  sessionId: string;
+  browserId: string;
+  sessionVersion: number;
+}
+
 /**
- * Atomically claims or resumes /userSessions/{uid} for the current tab via a single-doc transaction.
+ * Atomically claims or resumes /userSessions/{uid} for the current tab via a single-doc
+ * transaction and returns the authoritative monotonic sessionVersion.
  */
-export async function claimUserSessionLock(uid: string): Promise<void> {
+export async function claimUserSessionLock(uid: string): Promise<ClaimedSessionLock> {
   const safeUid = sanitizeId(uid);
   const ref = doc(db, 'userSessions', safeUid);
-  const activeSessionId = getTabSessionId();
+  let activeSessionId = getTabSessionId();
   const browserId = getBrowserInstanceId();
   const deviceLabel = getDeviceLabel();
 
-  await runTransaction(db, async (tx) => {
+  const claimedVersion = await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists()) {
       tx.set(ref, {
         uid: safeUid,
         activeSessionId,
         browserId,
+        sessionVersion: 1,
         deviceLabel,
         activeRun: null,
         startedAt: serverTimestamp(),
         lastHeartbeatAt: serverTimestamp(),
       });
-      return;
+      return 1;
     }
 
     const existing = snap.data() as Record<string, unknown>;
-    if (existing.activeSessionId === activeSessionId && existing.browserId === browserId) {
-      // Same-tab resume: only update allowed heartbeat/activeRun fields
+    const existingVersion =
+      typeof existing.sessionVersion === 'number' && Number.isInteger(existing.sessionVersion)
+        ? existing.sessionVersion
+        : 0;
+
+    if (
+      existingVersion >= 1 &&
+      existing.activeSessionId === activeSessionId &&
+      existing.browserId === browserId
+    ) {
+      // Same-tab resume: preserve epoch, refresh heartbeat
       tx.update(ref, {
         deviceLabel,
         activeRun: null,
         lastHeartbeatAt: serverTimestamp(),
       });
-      return;
+      return existingVersion;
     }
 
-    // Authorized takeover from a new tab or device
-    tx.update(ref, {
+    // Guard against cloned sessionStorage across different browsers
+    if (existing.activeSessionId === activeSessionId && existing.browserId !== browserId) {
+      activeSessionId = rotateTabSessionId();
+    }
+
+    // Authorized takeover (or legacy doc migration): bump monotonic epoch by +1 with full schema-clean replacement
+    const nextVersion = existingVersion >= 1 ? existingVersion + 1 : 1;
+    tx.set(ref, {
+      uid: safeUid,
       activeSessionId,
       browserId,
+      sessionVersion: nextVersion,
       deviceLabel,
       activeRun: null,
       startedAt: serverTimestamp(),
       lastHeartbeatAt: serverTimestamp(),
     });
+    return nextVersion;
   });
+
+  return {
+    sessionId: activeSessionId,
+    browserId,
+    sessionVersion: claimedVersion,
+  };
 }
 
 /**
- * Low-frequency heartbeat (every 60s) keeping the active lock fresh.
- * Silently no-ops if another instance has already taken over.
+ * Ownership-verified heartbeat (every 60s). Uses a lightweight transaction check so an
+ * evicted tab can NEVER overwrite lastHeartbeatAt or activeRun on a newer session.
  */
 export async function touchUserSessionHeartbeat(
   uid: string,
   activeRun: ActiveRunSessionInfo | null
-): Promise<void> {
+): Promise<boolean> {
   const safeUid = sanitizeId(uid);
   const ref = doc(db, 'userSessions', safeUid);
+  const mySessionId = getTabSessionId();
   try {
-    await updateDoc(ref, {
-      deviceLabel: getDeviceLabel(),
-      activeRun: clampActiveRun(activeRun),
-      lastHeartbeatAt: serverTimestamp(),
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return false;
+      const data = snap.data() as Record<string, unknown>;
+      if (data.activeSessionId !== mySessionId) {
+        return false;
+      }
+      tx.update(ref, {
+        deviceLabel: getDeviceLabel(),
+        activeRun: clampActiveRun(activeRun),
+        lastHeartbeatAt: serverTimestamp(),
+      });
+      return true;
     });
   } catch {
-    // Expected if session was concurrently revoked; onSnapshot handles eviction
+    return false;
   }
 }
 
 /**
- * Single targeted write on evaluation run start (non-null) and completion/abort (null).
+ * Ownership-verified activeRun state write (1 write on run start, 1 write on completion).
  */
 export async function updateUserSessionActiveRun(
   uid: string,
   activeRun: ActiveRunSessionInfo | null
-): Promise<void> {
-  const safeUid = sanitizeId(uid);
-  const ref = doc(db, 'userSessions', safeUid);
-  try {
-    await updateDoc(ref, {
-      deviceLabel: getDeviceLabel(),
-      activeRun: clampActiveRun(activeRun),
-      lastHeartbeatAt: serverTimestamp(),
-    });
-  } catch {
-    // Ignore if session was already evicted
-  }
+): Promise<boolean> {
+  return touchUserSessionHeartbeat(uid, activeRun);
 }
 
 /**
@@ -358,7 +418,6 @@ export async function cleanupAbortedRunFromCloud(params: {
   let removedDocs = 0;
   const refsToDelete = new Map<string, ReturnType<typeof doc>>();
 
-  // 1. Exact EvalRun doc check
   try {
     const runRef = doc(db, 'evalRuns', safeRunId);
     const runSnap = await getDoc(runRef);
@@ -366,10 +425,9 @@ export async function cleanupAbortedRunFromCloud(params: {
       refsToDelete.set(runRef.path, runRef);
     }
   } catch {
-    // Non-fatal if doc doesn't exist or already deleted
+    // Non-fatal
   }
 
-  // 2. Targeted EvalResults queries scoped by runId + query-provable access guard
   try {
     const ownedResSnap = await getDocs(
       query(
@@ -381,7 +439,7 @@ export async function cleanupAbortedRunFromCloud(params: {
     );
     ownedResSnap.docs.forEach((d) => refsToDelete.set(d.ref.path, d.ref));
   } catch {
-    // Ignore if user is an editor on a shared project rather than owner
+    // Ignore if user is an editor rather than owner
   }
 
   if (emailLower) {
@@ -400,7 +458,6 @@ export async function cleanupAbortedRunFromCloud(params: {
     }
   }
 
-  // 3. Targeted project activity entries referencing this aborted runId
   if (safeProjectId) {
     try {
       const actSnap = await getDocs(
@@ -415,7 +472,6 @@ export async function cleanupAbortedRunFromCloud(params: {
       // Non-fatal
     }
 
-    // 4. Clear stale collaborator presence from the evicted instance
     try {
       await deleteDoc(doc(db, 'projects', safeProjectId, 'presence', safeUid));
     } catch {
@@ -423,7 +479,6 @@ export async function cleanupAbortedRunFromCloud(params: {
     }
   }
 
-  // Commit deletions in bounded batches (max 450 ops per batch)
   const list = Array.from(refsToDelete.values());
   for (let i = 0; i < list.length; i += 450) {
     const batch = writeBatch(db);
@@ -435,7 +490,6 @@ export async function cleanupAbortedRunFromCloud(params: {
       await batch.commit();
       removedDocs += chunk.length;
     } catch {
-      // Fallback individual deletes if any single doc lacked permission
       for (const ref of chunk) {
         try {
           await deleteDoc(ref);

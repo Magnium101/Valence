@@ -1,6 +1,6 @@
 import type { NavSection } from '../types/assurance';
 
-export const WALKTHROUGH_AUDIO_URL = '/media/valence-walkthrough-audio.m4a';
+export const WALKTHROUGH_AUDIO_URL = '/api/walkthrough/track';
 export const WALKTHROUGH_TOTAL_SEC = 182.27;
 export const WALKTHROUGH_SPEECH_END_SEC = 181.12;
 export const CLOSING_VEIL_START_SEC = WALKTHROUGH_TOTAL_SEC - 4.8;

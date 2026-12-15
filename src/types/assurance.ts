@@ -57,6 +57,7 @@ export interface UserSessionRecord {
   uid: string;
   activeSessionId: string;
   browserId: string;
+  sessionVersion: number;
   deviceLabel: string;
   activeRun: ActiveRunSessionInfo | null;
   startedAt: string;

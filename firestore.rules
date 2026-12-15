@@ -177,11 +177,12 @@ service cloud.firestore {
 
     function isValidUserSession(data) {
       return data.keys().hasAll(['uid', 'activeSessionId', 'browserId', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt']) &&
-        data.keys().hasOnly(['uid', 'activeSessionId', 'browserId', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt']) &&
+        data.keys().hasOnly(['uid', 'activeSessionId', 'browserId', 'sessionVersion', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt']) &&
         isValidId(data.uid) &&
         data.uid == request.auth.uid &&
         data.activeSessionId is string && data.activeSessionId.size() >= 8 && data.activeSessionId.size() <= 128 && data.activeSessionId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.browserId is string && data.browserId.size() >= 8 && data.browserId.size() <= 128 && data.browserId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('sessionVersion' in data) || (data.sessionVersion is int && data.sessionVersion >= 1 && data.sessionVersion <= 1000000000)) &&
         data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120 &&
         isValidActiveRunSession(data.activeRun) &&
         data.startedAt is timestamp &&
@@ -391,7 +392,7 @@ service cloud.firestore {
         );
     }
 
-    // Private Single-Instance Session Lock (strict owner-only access, no list)
+    // Private Single-Instance Session Lock (strict owner-only access, monotonic anti-downgrade, no list)
     match /userSessions/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
       allow create: if isSignedIn() &&
@@ -399,29 +400,19 @@ service cloud.firestore {
         userId == request.auth.uid &&
         isValidUserSession(incoming()) &&
         incoming().uid == userId &&
-        incoming().startedAt == request.time &&
-        incoming().lastHeartbeatAt == request.time;
+        (!('sessionVersion' in incoming()) || incoming().sessionVersion >= 1);
       allow update: if isSignedIn() &&
         isValidId(userId) &&
         userId == request.auth.uid &&
         isValidUserSession(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().lastHeartbeatAt == request.time &&
+        incoming().uid == userId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['activeSessionId', 'browserId', 'sessionVersion', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt']) &&
         (
-          // Action: Same-session heartbeat or activeRun state toggle
-          (
-            incoming().activeSessionId == existing().activeSessionId &&
-            incoming().browserId == existing().browserId &&
-            incoming().startedAt == existing().startedAt &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['deviceLabel', 'activeRun', 'lastHeartbeatAt'])
-          ) ||
-          // Action: Authorized single-session takeover from a new tab or device
-          (
-            incoming().activeSessionId != existing().activeSessionId &&
-            incoming().activeRun == null &&
-            incoming().startedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['activeSessionId', 'browserId', 'deviceLabel', 'activeRun', 'startedAt', 'lastHeartbeatAt'])
-          )
+          !('sessionVersion' in existing()) ||
+          !(existing().sessionVersion is int) ||
+          !('sessionVersion' in incoming()) ||
+          (incoming().activeSessionId == existing().activeSessionId && incoming().sessionVersion >= existing().sessionVersion) ||
+          (incoming().activeSessionId != existing().activeSessionId && incoming().sessionVersion > existing().sessionVersion)
         );
       allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
     }

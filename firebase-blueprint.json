@@ -24,12 +24,13 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "activeSessionId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "browserId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionVersion": { "type": "integer", "description": "Monotonically increasing epoch incremented by 1 on every authorized takeover" },
         "deviceLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
         "activeRun": { "type": "object", "description": "Nullable descriptor of an actively running evaluation suite on this instance" },
         "startedAt": { "type": "string", "format": "date-time" },
         "lastHeartbeatAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "activeSessionId", "browserId", "deviceLabel", "activeRun", "startedAt", "lastHeartbeatAt"]
+      "required": ["uid", "activeSessionId", "browserId", "sessionVersion", "deviceLabel", "activeRun", "startedAt", "lastHeartbeatAt"]
     },
     "Project": {
       "title": "Project",

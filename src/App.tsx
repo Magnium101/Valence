@@ -76,7 +76,14 @@ const SessionRevokedModal = lazy(() =>
     default: m.SessionRevokedModal,
   }))
 );
-import { fetchServerHealth, generateTestsFromTracesApi } from './lib/api';
+import {
+  activateServerSessionApi,
+  clearInMemorySessionToken,
+  fetchServerHealth,
+  generateTestsFromTracesApi,
+  revokeServerSessionApi,
+  setSessionRebindHandler,
+} from './lib/api';
 import { clearUserScopedBrowserCache } from './lib/browserCache';
 import {
   auth,
@@ -92,10 +99,12 @@ import {
   getTabSessionId,
   isSessionStale,
   releaseUserSessionLock,
+  rotateTabSessionId,
   SESSION_HEARTBEAT_MS,
   subscribeUserSessionLock,
   touchUserSessionHeartbeat,
   updateUserSessionActiveRun,
+  type ClaimedSessionLock,
 } from './lib/sessionLock';
 import {
   createUserProfile,
@@ -214,6 +223,7 @@ function ValenceApp() {
   const sessionHeartbeatRef = useRef<number | null>(null);
   const cleanupSweepTimerRef = useRef<number | null>(null);
   const sessionOwnedRef = useRef(false);
+  const claimedSessionVersionRef = useRef<number>(0);
   const sessionAbortRef = useRef<AbortController>(new AbortController());
   const activeRunSessionRef = useRef<ActiveRunSessionInfo | null>(null);
   const scopeRestoredRef = useRef(false);
@@ -335,8 +345,9 @@ function ValenceApp() {
   }, []);
 
   const bootOwnedWorkspace = useCallback(
-    async (nextUser: User) => {
+    async (nextUser: User, claimed: ClaimedSessionLock, skipServerActivate = false) => {
       sessionOwnedRef.current = true;
+      claimedSessionVersionRef.current = claimed.sessionVersion;
       sessionAbortRef.current = new AbortController();
       activeRunSessionRef.current = null;
       scopeRestoredRef.current = false;
@@ -347,22 +358,58 @@ function ValenceApp() {
       setWorkspaceLoading(true);
       setAuthReady(true);
 
-      const mySessionId = getTabSessionId();
-      const myBrowserId = getBrowserInstanceId();
+      const mySessionId = claimed.sessionId;
+      const myBrowserId = claimed.browserId;
 
-      // Single lightweight document listener watching for real-time takeover eviction
+      // Register server-bound HMAC session proof so revoked/stolen JWTs are rejected immediately
+      if (!skipServerActivate) {
+        try {
+          await activateServerSessionApi(mySessionId, claimed.sessionVersion);
+        } catch {
+          // Automatic rebind handler below will self-heal on first API call if server was warming up
+        }
+      }
+
+      if (!sessionOwnedRef.current) return;
+
+      // Self-healing server rebind if the Express process cold-restarts while this tab still owns the cloud lock
+      setSessionRebindHandler(async () => {
+        if (!sessionOwnedRef.current) return false;
+        const liveLock = await fetchUserSessionLock(nextUser.uid);
+        if (
+          !liveLock ||
+          liveLock.activeSessionId !== mySessionId ||
+          liveLock.sessionVersion !== claimedSessionVersionRef.current
+        ) {
+          return false;
+        }
+        return activateServerSessionApi(mySessionId, claimedSessionVersionRef.current);
+      });
+
+      // Single lightweight document listener watching strictly for authoritative newer-epoch takeovers
       if (sessionUnsubRef.current) {
         sessionUnsubRef.current();
       }
       sessionUnsubRef.current = subscribeUserSessionLock(
         nextUser.uid,
-        (liveSession) => {
+        (liveSession, meta) => {
           if (!sessionOwnedRef.current) return;
+          // CRITICAL: Ignore local IndexedDB cache echoes so a winning takeover tab NEVER self-evicts
+          if (meta.fromCache) return;
           if (!liveSession) return;
-          if (liveSession.activeSessionId && liveSession.activeSessionId !== mySessionId) {
-            // Another tab or computer claimed this account — abort active work & evict cleanly
+          // Only a strictly newer monotonic epoch from another session can evict this owned workspace
+          if (
+            liveSession.activeSessionId &&
+            liveSession.activeSessionId !== mySessionId &&
+            liveSession.sessionVersion > claimedSessionVersionRef.current
+          ) {
+            // Another tab or computer claimed a newer epoch — abort active work & evict cleanly
             sessionOwnedRef.current = false;
+            claimedSessionVersionRef.current = 0;
             sessionAbortRef.current.abort();
+            clearInMemorySessionToken();
+            setSessionRebindHandler(null);
+            rotateTabSessionId();
 
             const runningInfo = activeRunSessionRef.current;
             activeRunSessionRef.current = null;
@@ -382,7 +429,7 @@ function ValenceApp() {
             setSessionGateStatus('revoked');
 
             if (!sameBrowserTakeover) {
-              // Different computer/browser: sign out Firebase Auth cleanly without affecting the winning PC
+              // Different computer/browser: sign out Firebase Auth locally without affecting the winning PC
               void signOutUser();
             } else {
               // Same browser multi-tab: clear user cache locally without firing shared browser signOut()
@@ -395,7 +442,7 @@ function ValenceApp() {
         }
       );
 
-      // Single low-frequency 60s heartbeat (safely inside 2-minute stale window)
+      // Single low-frequency 60s ownership-verified heartbeat (safely inside 2-minute stale window)
       if (sessionHeartbeatRef.current !== null) {
         window.clearInterval(sessionHeartbeatRef.current);
       }
@@ -503,6 +550,9 @@ function ValenceApp() {
     async (nextUser: User) => {
       stopSessionTimersAndListeners();
       sessionOwnedRef.current = false;
+      claimedSessionVersionRef.current = 0;
+      clearInMemorySessionToken();
+      setSessionRebindHandler(null);
       setSessionGateStatus('checking');
       setConflictSession(null);
       setTakeoverError(null);
@@ -514,7 +564,7 @@ function ValenceApp() {
           // No active conflict (or crashed tab exceeded 2-minute inactivity timeout)
           const orphanedRun =
             existing && existing.activeSessionId !== mySessionId ? existing.activeRun : null;
-          await claimUserSessionLock(nextUser.uid);
+          const claimed = await claimUserSessionLock(nextUser.uid);
           if (orphanedRun) {
             void cleanupAbortedRunFromCloud({
               runId: orphanedRun.runId,
@@ -523,7 +573,7 @@ function ValenceApp() {
               userEmail: nextUser.email || '',
             });
           }
-          await bootOwnedWorkspace(nextUser);
+          await bootOwnedWorkspace(nextUser, claimed);
           return;
         }
 
@@ -533,12 +583,15 @@ function ValenceApp() {
         setWorkspaceLoading(false);
         setAuthReady(true);
 
-        // Keep Conflict Gate live via the single session doc listener (detects mid-run starts or clean sign-out)
-        sessionUnsubRef.current = subscribeUserSessionLock(nextUser.uid, (live) => {
+        // Keep Conflict Gate live via authoritative server snapshots (detects mid-run starts or clean sign-out)
+        sessionUnsubRef.current = subscribeUserSessionLock(nextUser.uid, (live, meta) => {
+          if (meta.fromCache) return;
           if (!live || isSessionStale(live)) {
             // Other instance signed out or went stale while waiting — auto-claim cleanly
             stopSessionTimersAndListeners();
-            void claimUserSessionLock(nextUser.uid).then(() => bootOwnedWorkspace(nextUser));
+            void claimUserSessionLock(nextUser.uid).then((claimed) =>
+              bootOwnedWorkspace(nextUser, claimed)
+            );
             return;
           }
           if (live.activeSessionId !== mySessionId) {
@@ -548,7 +601,11 @@ function ValenceApp() {
       } catch (err) {
         console.warn('Session lock verification notice:', err);
         // Fail-open into owned workspace only if Firestore session doc check hits a transient offline state
-        await bootOwnedWorkspace(nextUser);
+        await bootOwnedWorkspace(nextUser, {
+          sessionId: mySessionId,
+          browserId: getBrowserInstanceId(),
+          sessionVersion: 1,
+        });
       }
     },
     [bootOwnedWorkspace, stopSessionTimersAndListeners]
@@ -562,10 +619,25 @@ function ValenceApp() {
     const abortedRun = conflictSession?.activeRun ?? null;
     try {
       stopSessionTimersAndListeners();
-      // 1. Atomically claim lock first so the remote tab aborts immediately
-      await claimUserSessionLock(user.uid);
+      // 1. Atomically bump monotonic sessionVersion & claim cloud lock so the remote device aborts immediately.
+      // If a brand-new Google login hasn't propagated its fresh auth token to Firestore yet, refresh once & retry.
+      let claimed: ClaimedSessionLock;
+      try {
+        claimed = await claimUserSessionLock(user.uid);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          await user.getIdToken(true);
+          claimed = await claimUserSessionLock(user.uid);
+        } else {
+          throw firstErr;
+        }
+      }
 
-      // 2. Targeted cloud rollback strictly ONLY when an active run was interrupted mid-flight
+      // 2. Immediately bind the winning session on the server to invalidate the revoked device's API access
+      await activateServerSessionApi(claimed.sessionId, claimed.sessionVersion).catch(() => false);
+
+      // 3. Targeted cloud rollback strictly ONLY when an active run was interrupted mid-flight
       if (abortedRun) {
         await cleanupAbortedRunFromCloud({
           runId: abortedRun.runId,
@@ -585,7 +657,8 @@ function ValenceApp() {
         }, 1800);
       }
 
-      await bootOwnedWorkspace(user);
+      // 4. Boot owned workspace using the authoritative claimed epoch (already server-activated)
+      await bootOwnedWorkspace(user, claimed, true);
       showToast(
         abortedRun
           ? 'Remote session revoked. Interrupted evaluation was stopped and partial cloud records were cleaned.'
@@ -1003,14 +1076,19 @@ function ValenceApp() {
 
   const handleSignOut = async () => {
     sessionOwnedRef.current = false;
+    claimedSessionVersionRef.current = 0;
     activeRunSessionRef.current = null;
+    setSessionRebindHandler(null);
     stopSessionTimersAndListeners();
+    await revokeServerSessionApi();
+    clearInMemorySessionToken();
     if (activeProject?.id && user?.uid) {
       await removeProjectPresence(activeProject.id, user.uid);
     }
     if (user?.uid) {
       await releaseUserSessionLock(user.uid);
     }
+    rotateTabSessionId();
     setRevokedNotice(null);
     setSessionGateStatus('idle');
     await signOutUser();

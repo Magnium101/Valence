@@ -15,6 +15,8 @@ interface OtpChallengeRecord {
 
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const RESEND_COOLDOWN_MS = 30 * 1000; // 30 seconds
+const EMAIL_SEND_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_SENDS_PER_EMAIL_WINDOW = 6;
 const MAX_VERIFY_ATTEMPTS = 5;
 const MAX_CHALLENGE_ENTRIES = 2000;
 
@@ -25,6 +27,7 @@ const OTP_HMAC_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const otpStore = new Map<string, OtpChallengeRecord>();
+const emailSendHistory = new Map<string, number[]>();
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -122,10 +125,12 @@ export async function issueEmailOtp(
   }
 
   const scopeId = typeof options?.scopeId === 'string' ? options.scopeId.trim().slice(0, 200) : '';
-  const safeProjectName =
-    typeof options?.projectName === 'string' && options.projectName.trim()
-      ? options.projectName.trim().slice(0, 120)
-      : 'this project';
+  // Strip control characters and CR/LF to prevent email header injection
+  const cleanProjectLabel =
+    typeof options?.projectName === 'string'
+      ? options.projectName.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120)
+      : '';
+  const safeProjectName = cleanProjectLabel || 'this project';
 
   if (!hasSmtpConfig()) {
     console.error('OTP email delivery attempted without active mail transport configuration.');
@@ -149,6 +154,25 @@ export async function issueEmailOtp(
       error: `Please wait ${remaining}s before requesting another verification code.`,
     };
   }
+
+  // Per-email anti-spam cap across distributed IPs
+  const recentSends = (emailSendHistory.get(email) ?? []).filter(
+    (ts) => now - ts < EMAIL_SEND_WINDOW_MS
+  );
+  if (recentSends.length >= MAX_SENDS_PER_EMAIL_WINDOW) {
+    const oldest = recentSends[0];
+    const retryAfter = Math.max(1, Math.ceil((oldest + EMAIL_SEND_WINDOW_MS - now) / 1000));
+    emailSendHistory.set(email, recentSends);
+    return {
+      sent: false,
+      expiresInSeconds: 0,
+      cooldownSeconds: retryAfter,
+      retryAfterSeconds: retryAfter,
+      error: 'Too many verification emails requested for this address. Please try again shortly.',
+    };
+  }
+  recentSends.push(now);
+  emailSendHistory.set(email, recentSends);
 
   const code = String(crypto.randomInt(100000, 1000000));
   const record: OtpChallengeRecord = {

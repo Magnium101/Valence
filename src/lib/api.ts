@@ -52,14 +52,100 @@ export class RateLimitError extends Error {
   }
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+// Held strictly in JS module memory (never written to localStorage/sessionStorage)
+let inMemorySessionToken: string | null = null;
+let sessionRebindFn: (() => Promise<boolean>) | null = null;
+
+export function setSessionRebindHandler(handler: (() => Promise<boolean>) | null): void {
+  sessionRebindFn = handler;
+}
+
+export function clearInMemorySessionToken(): void {
+  inMemorySessionToken = null;
+}
+
+async function getAuthHeaders(includeSessionToken = true): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const currentUser = auth.currentUser;
   if (currentUser) {
     const token = await currentUser.getIdToken();
     headers.Authorization = `Bearer ${token}`;
   }
+  if (includeSessionToken && inMemorySessionToken) {
+    headers['X-Valence-Session-Token'] = inMemorySessionToken;
+  }
   return headers;
+}
+
+export async function activateServerSessionApi(
+  sessionId: string,
+  sessionVersion: number
+): Promise<boolean> {
+  const headers = await getAuthHeaders(false);
+  if (!headers.Authorization) return false;
+  const res = await fetchWithResilientRetry('/api/auth/session/activate', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ sessionId, sessionVersion }),
+  });
+  if (!res.ok) {
+    inMemorySessionToken = null;
+    return false;
+  }
+  const body = (await res.json().catch(() => ({}))) as { sessionToken?: string };
+  if (typeof body.sessionToken === 'string' && body.sessionToken.length > 20) {
+    inMemorySessionToken = body.sessionToken;
+    return true;
+  }
+  return false;
+}
+
+export async function revokeServerSessionApi(): Promise<void> {
+  try {
+    const headers = await getAuthHeaders(true);
+    if (!headers.Authorization) return;
+    await fetch('/api/auth/session/revoke', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // Non-fatal on sign-out
+  } finally {
+    inMemorySessionToken = null;
+  }
+}
+
+async function authenticatedPostWithRebind(
+  url: string,
+  body: unknown,
+  signal?: AbortSignal
+): Promise<Response> {
+  const headers = await getAuthHeaders(true);
+  const res = await fetchWithResilientRetry(url, {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify(body),
+  });
+
+  if (res.status === 401 && sessionRebindFn && !signal?.aborted) {
+    const peek = (await res.clone().json().catch(() => ({}))) as { code?: string };
+    if (peek.code === 'SESSION_REBIND_REQUIRED') {
+      const rebound = await sessionRebindFn();
+      if (rebound && !signal?.aborted) {
+        const refreshedHeaders = await getAuthHeaders(true);
+        return fetchWithResilientRetry(url, {
+          method: 'POST',
+          headers: refreshedHeaders,
+          signal,
+          body: JSON.stringify(body),
+        });
+      }
+    }
+  }
+
+  return res;
 }
 
 async function parseErrorAndNotify(res: Response, fallbackMessage: string): Promise<Error> {
@@ -175,11 +261,9 @@ export async function sendProjectDeleteOtpApi(
   projectId: string,
   projectName: string
 ): Promise<SendOtpResponse> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/projects/delete-otp/send', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ projectId, projectName }),
+  const res = await authenticatedPostWithRebind('/api/projects/delete-otp/send', {
+    projectId,
+    projectName,
   });
   const data = (await res.json().catch(() => ({
     sent: false,
@@ -207,11 +291,9 @@ export async function verifyProjectDeleteOtpApi(
   projectId: string,
   code: string
 ): Promise<{ verified: boolean; retryAfterSeconds?: number; error?: string }> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/projects/delete-otp/verify', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ projectId, code }),
+  const res = await authenticatedPostWithRebind('/api/projects/delete-otp/verify', {
+    projectId,
+    code,
   });
   const data = (await res.json().catch(() => ({
     verified: false,
@@ -236,11 +318,10 @@ export async function validateTracesApi(
   _ownerId: string,
   sourceFile: string
 ): Promise<{ valid: boolean; errors: { path: string; message: string }[]; normalizedTraces: Trace[] }> {
-  const headers = await getAuthHeaders();
-  const res = await fetchWithResilientRetry('/api/traces/validate', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ payload, projectId, sourceFile }),
+  const res = await authenticatedPostWithRebind('/api/traces/validate', {
+    payload,
+    projectId,
+    sourceFile,
   });
   if (!res.ok) {
     const err = await parseErrorAndNotify(res, 'Unable to validate traces right now.');
@@ -259,11 +340,10 @@ export async function generateTestsFromTracesApi(
   _ownerId: string,
   preferredMode: ExecutionMethod
 ): Promise<{ testCases: TestCase[]; method: ExecutionMethod }> {
-  const headers = await getAuthHeaders();
-  const res = await fetchWithResilientRetry('/api/traces/generate-tests', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ traces, projectId, preferredMode }),
+  const res = await authenticatedPostWithRebind('/api/traces/generate-tests', {
+    traces,
+    projectId,
+    preferredMode,
   });
   if (!res.ok) {
     throw await parseErrorAndNotify(res, 'Unable to synthesize test cases right now.');
@@ -315,19 +395,17 @@ export async function runEvalCaseApi(params: {
       15 * 60_000,
       async () => {
         fetchedFresh = true;
-        const headers = await getAuthHeaders();
-        const res = await fetchWithResilientRetry('/api/eval/run-case', {
-          method: 'POST',
-          headers,
-          signal: params.signal,
-          body: JSON.stringify({
+        const res = await authenticatedPostWithRebind(
+          '/api/eval/run-case',
+          {
             testCase: params.testCase,
             agentVersion: params.agentVersion,
             runId: params.runId,
             projectId: params.projectId,
             preferredMode: params.preferredMode,
-          }),
-        });
+          },
+          params.signal
+        );
         if (!res.ok) {
           throw await parseErrorAndNotify(res, 'Unable to execute this scenario right now.');
         }
@@ -355,19 +433,17 @@ export async function runEvalCaseApi(params: {
   }
 
   // Live Gemini evaluations always execute fresh against the server, with automatic backoff on network hiccups
-  const headers = await getAuthHeaders();
-  const res = await fetchWithResilientRetry('/api/eval/run-case', {
-    method: 'POST',
-    headers,
-    signal: params.signal,
-    body: JSON.stringify({
+  const res = await authenticatedPostWithRebind(
+    '/api/eval/run-case',
+    {
       testCase: params.testCase,
       agentVersion: params.agentVersion,
       runId: params.runId,
       projectId: params.projectId,
       preferredMode: params.preferredMode,
-    }),
-  });
+    },
+    params.signal
+  );
   if (!res.ok) {
     throw await parseErrorAndNotify(res, 'Unable to execute this scenario right now.');
   }
@@ -391,12 +467,7 @@ export async function compareRunsApi(params: {
     key,
     30 * 60_000,
     async () => {
-      const headers = await getAuthHeaders();
-      const res = await fetchWithResilientRetry('/api/eval/compare', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(params),
-      });
+      const res = await authenticatedPostWithRebind('/api/eval/compare', params);
       if (!res.ok) {
         throw await parseErrorAndNotify(res, 'Unable to compare evaluation runs right now.');
       }
@@ -423,12 +494,7 @@ export async function generateReportApi(params: {
     key,
     30 * 60_000,
     async () => {
-      const headers = await getAuthHeaders();
-      const res = await fetchWithResilientRetry('/api/reports/generate', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(params),
-      });
+      const res = await authenticatedPostWithRebind('/api/reports/generate', params);
       if (!res.ok) {
         throw await parseErrorAndNotify(res, 'Unable to compile the assurance report right now.');
       }

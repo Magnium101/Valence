@@ -115,14 +115,48 @@ export function validateTracePayload(
         return;
       }
 
+      const sanitizedToolCalls: NonNullable<Trace['messages'][number]['toolCalls']> = [];
+      if (Array.isArray(m.toolCalls)) {
+        for (const rawTc of m.toolCalls.slice(0, 5)) {
+          if (!rawTc || typeof rawTc !== 'object' || Array.isArray(rawTc)) continue;
+          const tcObj = rawTc as Record<string, unknown>;
+          const tcName = typeof tcObj.name === 'string' ? tcObj.name.trim().slice(0, 100) : '';
+          if (!tcName) continue;
+          const safeArgs: Record<string, string | number | boolean> = {};
+          if (tcObj.arguments && typeof tcObj.arguments === 'object' && !Array.isArray(tcObj.arguments)) {
+            let count = 0;
+            for (const [k, v] of Object.entries(tcObj.arguments as Record<string, unknown>)) {
+              if (count >= 12) break;
+              if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+              const safeKey = k.slice(0, 60);
+              if (typeof v === 'string') {
+                safeArgs[safeKey] = v.slice(0, 500);
+                count += 1;
+              } else if (typeof v === 'number' && Number.isFinite(v)) {
+                safeArgs[safeKey] = v;
+                count += 1;
+              } else if (typeof v === 'boolean') {
+                safeArgs[safeKey] = v;
+                count += 1;
+              }
+            }
+          }
+          sanitizedToolCalls.push({
+            name: tcName,
+            arguments: safeArgs,
+            result: typeof tcObj.result === 'string' ? tcObj.result.slice(0, 1500) : '',
+          });
+        }
+      }
+
       validMessages.push({
         role: role as Trace['messages'][number]['role'],
         content: content.slice(0, 3000),
         timestamp:
           typeof m.timestamp === 'string' && m.timestamp.trim()
-            ? m.timestamp
+            ? m.timestamp.trim().slice(0, 64)
             : new Date().toISOString(),
-        ...(Array.isArray(m.toolCalls) ? { toolCalls: m.toolCalls.slice(0, 5) } : {}),
+        ...(sanitizedToolCalls.length > 0 ? { toolCalls: sanitizedToolCalls } : {}),
       });
     });
 

@@ -52,6 +52,7 @@ import {
   type RectBox,
 } from '../data/filmStoryboard';
 import type { NavSection } from '../types/assurance';
+import type { FilmPlaybackClock } from '../lib/walkthroughAudioEngine';
 import { LivePresenceBar } from './LivePresenceBar';
 
 // Dynamic imports match App.tsx so Vite cleanly code-splits every workspace view out of the landing bundle
@@ -762,8 +763,8 @@ export interface ValenceWalkthroughFilmHandle {
 }
 
 interface ValenceWalkthroughFilmProps {
-  /** Audio element used as the authoritative 60fps playback clock (zero React setState per frame). */
-  audioRef?: React.RefObject<HTMLAudioElement | null>;
+  /** Authoritative 60fps playback clock (Web Audio + monotonic wall clock, zero React setState per frame). */
+  audioRef?: React.RefObject<FilmPlaybackClock | null>;
   /** Optional static fallback time (used for non-audio snapshots/SSR). */
   currentTime?: number;
   className?: string;

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { gzip } from 'zlib';
@@ -18,6 +19,11 @@ import {
   requireFirebaseAuth,
   type AuthenticatedRequest,
 } from './server/firebaseTokenVerifier.ts';
+import {
+  handleActivateSession,
+  handleRevokeSession,
+  requireActiveSession,
+} from './server/sessionGuard.ts';
 import { enforceIpRateLimit, enforceUserRateLimit } from './server/rateLimiter.ts';
 import type {
   AgentVersion,
@@ -41,16 +47,69 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     // Allow Firebase OAuth popup window communication cleanly on localhost & deployed origins
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    const csp = [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "object-src 'none'",
+      "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https://*.googleusercontent.com https://*.gstatic.com",
+      "media-src 'self' blob: data:",
+      "connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com wss://*.firebaseio.com",
+      "worker-src 'self' blob:",
+      "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+    ].join('; ');
+    res.setHeader('Content-Security-Policy', csp);
     next();
   });
 
   app.use(express.json({ limit: '5mb' }));
+
+  // Enforce same-origin + JSON content-type on mutating /api/* routes (blocks CSRF & cross-site abuse)
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        res.status(415).json({ error: 'Unsupported media type. Expected application/json.' });
+        return;
+      }
+
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const originHeader = String(req.headers.origin || '').trim();
+      const refererHeader = String(req.headers.referer || '').trim();
+      const sourceUrl = originHeader || refererHeader;
+
+      if (sourceUrl && expectedHost) {
+        try {
+          const parsedHost = new URL(sourceUrl).host.toLowerCase();
+          if (parsedHost !== expectedHost) {
+            res.status(403).json({ error: 'Cross-origin request blocked.' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ error: 'Invalid request origin.' });
+          return;
+        }
+      }
+    }
+    next();
+  });
 
   // Prevent intermediate proxies from caching authenticated API or OTP responses + gzip payloads > 1 KB
   app.use('/api', (req, res, next) => {
@@ -106,6 +165,25 @@ async function startServer() {
       aiEngineReady: hasGeminiApiKey(),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Opaque binary walkthrough audio delivery (no .m4a extension & application/octet-stream MIME)
+  // Prevents browser download managers (e.g. IDM) from sniffing, hijacking, or pausing the live film player.
+  let cachedWalkthroughTrack: Buffer | null = null;
+  app.get('/api/walkthrough/track', (_req, res) => {
+    try {
+      if (!cachedWalkthroughTrack) {
+        const trackPath = path.resolve(__dirname, 'public/media/valence-walkthrough-audio.m4a');
+        cachedWalkthroughTrack = fs.readFileSync(trackPath);
+      }
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Content-Length', String(cachedWalkthroughTrack.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.end(cachedWalkthroughTrack);
+    } catch {
+      res.status(404).json({ error: 'Walkthrough track unavailable.' });
+    }
   });
 
   // Pre-auth one-time 6-digit email OTP (strictly limited to registration & password_reset)
@@ -167,10 +245,26 @@ async function startServer() {
     }
   });
 
+  // Server-bound active session registration & explicit revocation (blocks stolen/revoked JWT replay)
+  app.post(
+    '/api/auth/session/activate',
+    requireFirebaseAuth,
+    enforceUserRateLimit('workspace_compute'),
+    handleActivateSession
+  );
+
+  app.post(
+    '/api/auth/session/revoke',
+    requireFirebaseAuth,
+    enforceUserRateLimit('workspace_compute'),
+    handleRevokeSession
+  );
+
   // Authenticated project deletion OTP — email & uid derived strictly from verified Firebase ID token
   app.post(
     '/api/projects/delete-otp/send',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('otp_send'),
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -225,6 +319,7 @@ async function startServer() {
   app.post(
     '/api/projects/delete-otp/verify',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('otp_verify'),
     (req: AuthenticatedRequest, res) => {
       try {
@@ -264,6 +359,7 @@ async function startServer() {
   app.post(
     '/api/traces/validate',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('workspace_compute'),
     (req: AuthenticatedRequest, res) => {
       try {
@@ -295,6 +391,7 @@ async function startServer() {
   app.post(
     '/api/traces/generate-tests',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('ai_generate_tests'),
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -337,6 +434,7 @@ async function startServer() {
   app.post(
     '/api/eval/run-case',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('ai_eval_case'),
     async (req: AuthenticatedRequest, res) => {
       const started = Date.now();
@@ -446,6 +544,7 @@ async function startServer() {
   app.post(
     '/api/eval/compare',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('workspace_compute'),
     (req: AuthenticatedRequest, res) => {
       try {
@@ -484,6 +583,7 @@ async function startServer() {
   app.post(
     '/api/reports/generate',
     requireFirebaseAuth,
+    requireActiveSession,
     enforceUserRateLimit('workspace_compute'),
     (req: AuthenticatedRequest, res) => {
       try {

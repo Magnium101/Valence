@@ -7,10 +7,9 @@ import {
   WALKTHROUGH_TOTAL_SEC,
 } from '../data/filmStoryboard';
 import {
-  getCachedMediaBlobUrl,
-  getReadyMediaBlobUrl,
-  releaseMediaBlobUrl,
-} from '../lib/browserCache';
+  WalkthroughAudioEngine,
+  type FilmPlaybackClock,
+} from '../lib/walkthroughAudioEngine';
 import type { ValenceWalkthroughFilmHandle } from './ValenceWalkthroughFilm';
 
 const LazyValenceWalkthroughFilm = lazy(() =>
@@ -32,12 +31,10 @@ interface LuxuryFilmModalProps {
 }
 
 export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose }) => {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = useRef<FilmPlaybackClock | null>(null);
+  const engineRef = useRef<WalkthroughAudioEngine | null>(null);
   const filmRef = useRef<ValenceWalkthroughFilmHandle | null>(null);
   const scrubberFillRef = useRef<HTMLDivElement | null>(null);
-  const cachedBlobUrlRef = useRef<string | null>(null);
-  const holdsBlobLeaseRef = useRef(false);
-  const pendingSeekSecRef = useRef<number | null>(null);
 
   // Only discrete changes trigger modal re-renders (1x/sec timecode + chapter switches instead of 60x/sec!)
   const [displaySecond, setDisplaySecond] = useState(0);
@@ -46,6 +43,23 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
   const [isPlaying, setIsPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
+
+  // Lazily instantiate one stable engine on first open so audioRef.current never swaps under ValenceWalkthroughFilm
+  if (open && !engineRef.current && typeof window !== 'undefined') {
+    const engine = new WalkthroughAudioEngine(WALKTHROUGH_AUDIO_URL, WALKTHROUGH_TOTAL_SEC);
+    engineRef.current = engine;
+    audioRef.current = engine;
+  }
+
+  useEffect(() => {
+    return () => {
+      if (engineRef.current) {
+        engineRef.current.dispose();
+        engineRef.current = null;
+        audioRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -56,36 +70,10 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const flushPendingSeekAndPlay = useCallback((el: HTMLAudioElement) => {
-    if (pendingSeekSecRef.current !== null && el.readyState >= 1) {
-      const target = pendingSeekSecRef.current;
-      pendingSeekSecRef.current = null;
-      try {
-        el.currentTime = target;
-      } catch {
-        // Ignore transient seek range errors
-      }
-      filmRef.current?.syncToTime(target);
-      if (el.paused) {
-        el.play().catch(() => {});
-      }
-    }
-  }, []);
-
   useEffect(() => {
     if (!open) {
-      pendingSeekSecRef.current = null;
-      const el = audioRef.current;
-      if (el) {
-        el.pause();
-        el.currentTime = 0;
-        el.removeAttribute('src');
-        el.load();
-      }
-      cachedBlobUrlRef.current = null;
-      if (holdsBlobLeaseRef.current) {
-        holdsBlobLeaseRef.current = false;
-        releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+      if (engineRef.current) {
+        engineRef.current.releaseAudioMemory();
       }
       setIsPlaying(false);
       setDisplaySecond(0);
@@ -93,103 +81,66 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
       return;
     }
 
-    let cancelled = false;
-    pendingSeekSecRef.current = null;
+    const engine =
+      engineRef.current ??
+      new WalkthroughAudioEngine(WALKTHROUGH_AUDIO_URL, WALKTHROUGH_TOTAL_SEC);
+    engineRef.current = engine;
+    audioRef.current = engine;
 
-    const el = audioRef.current;
-    const readyBlob = getReadyMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
+    const onLoadedMeta = () => {
+      if (Number.isFinite(engine.duration) && engine.duration > 0) {
+        setDuration(engine.duration);
+      }
+    };
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => setIsPlaying(false);
 
-    // Start immediately using an already-ready local Blob URL or the server range-streaming URL
-    if (el) {
-      const initialSrc = readyBlob || WALKTHROUGH_AUDIO_URL;
-      if (el.getAttribute('src') !== initialSrc) {
-        el.src = initialSrc;
-      }
-      el.currentTime = 0;
-      el.muted = mutedRef.current;
-      el.play().catch(() => {});
-    }
+    engine.addEventListener('loadedmetadata', onLoadedMeta);
+    engine.addEventListener('play', onPlay);
+    engine.addEventListener('pause', onPause);
+    engine.addEventListener('ended', onEnded);
 
-    // Warm Cache Storage in background (never hot-swap el.src while already playing!)
-    void getCachedMediaBlobUrl(WALKTHROUGH_AUDIO_URL).then((blobUrl) => {
-      if (cancelled) {
-        if (blobUrl.startsWith('blob:')) releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
-        return;
-      }
-      if (blobUrl.startsWith('blob:')) {
-        holdsBlobLeaseRef.current = true;
-        cachedBlobUrlRef.current = blobUrl;
-      }
-    });
+    engine.setMuted(mutedRef.current);
+    engine.setVolume(1);
+    engine.seek(0, true);
 
     return () => {
-      cancelled = true;
-      pendingSeekSecRef.current = null;
-      const audioEl = audioRef.current;
-      if (audioEl) {
-        audioEl.pause();
-        audioEl.removeAttribute('src');
-        audioEl.load();
-      }
-      cachedBlobUrlRef.current = null;
-      if (holdsBlobLeaseRef.current) {
-        holdsBlobLeaseRef.current = false;
-        releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
-      }
+      engine.removeEventListener('loadedmetadata', onLoadedMeta);
+      engine.removeEventListener('play', onPlay);
+      engine.removeEventListener('pause', onPause);
+      engine.removeEventListener('ended', onEnded);
+      engine.releaseAudioMemory();
     };
   }, [open]);
 
   const togglePlay = useCallback(() => {
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.paused) {
-      if (el.ended) el.currentTime = 0;
-      el.play().catch(() => {});
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (engine.paused) {
+      if (engine.ended) {
+        engine.seek(0, true);
+      } else {
+        void engine.play();
+      }
     } else {
-      el.pause();
+      engine.pause();
     }
   }, []);
 
   const toggleMute = useCallback(() => {
-    const el = audioRef.current;
     setMuted((prev) => {
       const next = !prev;
       mutedRef.current = next;
-      if (el) el.muted = next;
+      engineRef.current?.setMuted(next);
       return next;
     });
   }, []);
 
   const handleSeek = useCallback(
     (timeSec: number) => {
-      const el = audioRef.current;
       const clamped = Math.max(0, Math.min(duration, timeSec));
-      filmRef.current?.syncToTime(clamped);
-
-      if (!el) return;
-
-      if (!el.getAttribute('src')) {
-        el.src = cachedBlobUrlRef.current || WALKTHROUGH_AUDIO_URL;
-        pendingSeekSecRef.current = clamped;
-        el.load();
-        return;
-      }
-
-      if (el.readyState < 1) {
-        pendingSeekSecRef.current = clamped;
-        return;
-      }
-
-      pendingSeekSecRef.current = null;
-      try {
-        el.currentTime = clamped;
-      } catch {
-        pendingSeekSecRef.current = clamped;
-      }
-
-      if (el.paused || el.ended) {
-        el.play().catch(() => {});
-      }
+      engineRef.current?.seek(clamped, true);
       filmRef.current?.syncToTime(clamped);
     },
     [duration]
@@ -207,31 +158,6 @@ export const LuxuryFilmModal: React.FC<LuxuryFilmModalProps> = ({ open, onClose 
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <audio
-        ref={audioRef}
-        preload="auto"
-        onLoadedMetadata={(e) => {
-          if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
-            setDuration(e.currentTarget.duration);
-          }
-          flushPendingSeekAndPlay(e.currentTarget);
-        }}
-        onCanPlay={(e) => flushPendingSeekAndPlay(e.currentTarget)}
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
-        onEnded={() => setIsPlaying(false)}
-        onError={(e) => {
-          const el = e.currentTarget;
-          const curr = el.getAttribute('src') || '';
-          if (curr.startsWith('blob:')) {
-            cachedBlobUrlRef.current = null;
-            el.src = WALKTHROUGH_AUDIO_URL;
-            el.load();
-          }
-        }}
-        className="hidden"
-      />
-
       <div className="relative w-full max-w-6xl h-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl bg-[#0B0C10] border border-white/[0.11] shadow-[0_32px_90px_-24px_rgba(0,0,0,0.95)] overflow-hidden">
         {/* Compact Top Bar */}
         <div className="shrink-0 flex items-center justify-between gap-3 px-3.5 sm:px-5 py-2.5 border-b border-white/[0.08] bg-[#0D0F14]/95">

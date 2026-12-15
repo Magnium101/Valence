@@ -9,10 +9,9 @@ import {
   type FilmChapter,
 } from '../data/filmStoryboard';
 import {
-  getCachedMediaBlobUrl,
-  getReadyMediaBlobUrl,
-  releaseMediaBlobUrl,
-} from '../lib/browserCache';
+  WalkthroughAudioEngine,
+  type FilmPlaybackClock,
+} from '../lib/walkthroughAudioEngine';
 import type { ValenceWalkthroughFilmHandle } from './ValenceWalkthroughFilm';
 
 const loadWalkthroughFilm = () => import('./ValenceWalkthroughFilm');
@@ -66,72 +65,42 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
   const [isInClosingPitch, setIsInClosingPitch] = useState(false);
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = useRef<FilmPlaybackClock | null>(null);
+  const engineRef = useRef<WalkthroughAudioEngine | null>(null);
   const filmRef = useRef<ValenceWalkthroughFilmHandle | null>(null);
   const chapterProgressRef = useRef<HTMLSpanElement | null>(null);
-  const cachedBlobUrlRef = useRef<string | null>(null);
-  const holdsBlobLeaseRef = useRef(false);
-  const pendingSeekSecRef = useRef<number | null>(null);
   const exitTimerRef = useRef<number | null>(null);
-  const audioFadeRef = useRef<number | null>(null);
   const prefetchedRef = useRef(false);
   const isWatchingFilmRef = useRef(false);
+
+  const ensureEngine = useCallback((): WalkthroughAudioEngine => {
+    if (!engineRef.current) {
+      engineRef.current = new WalkthroughAudioEngine(WALKTHROUGH_AUDIO_URL, WALKTHROUGH_TOTAL_SEC);
+      audioRef.current = engineRef.current;
+    }
+    return engineRef.current;
+  }, []);
 
   const warmFilmAssets = useCallback(() => {
     if (prefetchedRef.current) return;
     prefetchedRef.current = true;
     void loadWalkthroughFilm();
-
-    const ready = getReadyMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
-    if (ready) {
-      cachedBlobUrlRef.current = ready;
-    }
-
-    void getCachedMediaBlobUrl(WALKTHROUGH_AUDIO_URL).then((blobUrl) => {
-      if (!prefetchedRef.current) {
-        if (blobUrl.startsWith('blob:')) releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
-        return;
-      }
-      if (blobUrl.startsWith('blob:')) {
-        holdsBlobLeaseRef.current = true;
-        cachedBlobUrlRef.current = blobUrl;
-      }
-      const audio = audioRef.current;
-      // Only attach while idle BEFORE playback starts; never hot-swap src mid-playback
-      if (audio && !isWatchingFilmRef.current && audio.paused && !audio.getAttribute('src')) {
-        audio.src = blobUrl;
-        audio.load();
-      }
-    });
-  }, []);
+    const engine = ensureEngine();
+    void engine.preload();
+  }, [ensureEngine]);
 
   const clearFilmTimers = useCallback(() => {
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
     }
-    if (audioFadeRef.current !== null) {
-      window.clearInterval(audioFadeRef.current);
-      audioFadeRef.current = null;
-    }
   }, []);
 
   const releaseFilmAudioMemory = useCallback(() => {
-    pendingSeekSecRef.current = null;
-    const audio = audioRef.current;
-    if (audio) {
-      audio.pause();
-      audio.currentTime = 0;
-      audio.volume = 1;
-      audio.removeAttribute('src');
-      audio.load();
+    if (engineRef.current) {
+      engineRef.current.releaseAudioMemory();
     }
-    cachedBlobUrlRef.current = null;
     prefetchedRef.current = false;
-    if (holdsBlobLeaseRef.current) {
-      holdsBlobLeaseRef.current = false;
-      releaseMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
-    }
   }, []);
 
   const stopFilmImmediately = useCallback(() => {
@@ -143,124 +112,11 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
     setFilmMounted(false);
   }, [clearFilmTimers, releaseFilmAudioMemory]);
 
-  const flushPendingSeekAndPlay = useCallback((audio: HTMLAudioElement) => {
-    if (!isWatchingFilmRef.current) return;
-    if (pendingSeekSecRef.current !== null && audio.readyState >= 1) {
-      const target = pendingSeekSecRef.current;
-      pendingSeekSecRef.current = null;
-      try {
-        audio.currentTime = target;
-      } catch {
-        // Ignore out-of-range transient errors
-      }
-      filmRef.current?.syncToTime(target);
-    }
-    audio.volume = 1;
-    if (audio.paused && !audio.ended) {
-      const p = audio.play();
-      if (p && typeof p.then === 'function') {
-        p.catch(() => {});
-      }
-    }
-  }, []);
-
-  const handleStartFilm = useCallback(() => {
-    if (isWatchingFilmRef.current) return;
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-
-    warmFilmAssets();
-    clearFilmTimers();
-    pendingSeekSecRef.current = null;
-    isWatchingFilmRef.current = true;
-    setActiveChapterIdx(0);
-    setIsInClosingPitch(false);
-    setFilmMounted(true);
-    setIsWatchingFilm(true);
-
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const readyBlob = cachedBlobUrlRef.current || getReadyMediaBlobUrl(WALKTHROUGH_AUDIO_URL);
-    const targetSrc = readyBlob || WALKTHROUGH_AUDIO_URL;
-    const currentAttr = audio.getAttribute('src');
-    if (currentAttr !== targetSrc) {
-      audio.src = targetSrc;
-    }
-    try {
-      audio.currentTime = 0;
-    } catch {
-      pendingSeekSecRef.current = 0;
-    }
-    audio.volume = 1;
-    audio.muted = false;
-    filmRef.current?.syncToTime(0);
-
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      playPromise.catch(() => {
-        if (!isWatchingFilmRef.current) return;
-        audio.muted = true;
-        audio.play().catch(() => {});
-      });
-    }
-  }, [clearFilmTimers, warmFilmAssets]);
-
-  const handleSelectChapter = useCallback((chapter: FilmChapter) => {
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    const audio = audioRef.current;
-    const targetSec =
-      chapter.startSec === 0 ? 0 : Math.min(WALKTHROUGH_TOTAL_SEC - 0.5, chapter.startSec + 0.05);
-
-    // Snap visual stage immediately on the current frame for instant perceived responsiveness
-    filmRef.current?.syncToTime(targetSec);
-
-    if (!audio) return;
-
-    // Ensure audio has a valid src if not yet assigned
-    if (!audio.getAttribute('src')) {
-      audio.src = cachedBlobUrlRef.current || WALKTHROUGH_AUDIO_URL;
-      pendingSeekSecRef.current = targetSec;
-      audio.load();
-      return;
-    }
-
-    // If metadata isn't ready yet, queue single latest targetSec (applied automatically in onLoadedMetadata/onCanPlay)
-    if (audio.readyState < 1) {
-      pendingSeekSecRef.current = targetSec;
-      return;
-    }
-
-    pendingSeekSecRef.current = null;
-    audio.volume = 1;
-    try {
-      audio.currentTime = targetSec;
-    } catch {
-      pendingSeekSecRef.current = targetSec;
-    }
-
-    // Always ensure playback resumes synchronously inside the user click gesture
-    if (audio.paused || audio.ended) {
-      audio.play().catch(() => {});
-    }
-    filmRef.current?.syncToTime(targetSec);
-  }, []);
-
   const handleExitFilm = useCallback(() => {
     if (!isWatchingFilmRef.current) return;
     isWatchingFilmRef.current = false;
 
-    if (exitTimerRef.current !== null) {
-      window.clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
-    }
-    if (audioFadeRef.current !== null) {
-      window.clearInterval(audioFadeRef.current);
-      audioFadeRef.current = null;
-    }
+    clearFilmTimers();
     setIsWatchingFilm(false);
 
     if (prefersReducedMotion) {
@@ -268,25 +124,64 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
       return;
     }
 
-    const audio = audioRef.current;
-    if (audio && !audio.paused && !audio.ended) {
-      const startVol = audio.volume;
-      const steps = 8;
-      let step = 0;
-      audioFadeRef.current = window.setInterval(() => {
-        step += 1;
-        audio.volume = Math.max(0, startVol * (1 - step / steps));
-        if (step >= steps && audioFadeRef.current !== null) {
-          window.clearInterval(audioFadeRef.current);
-          audioFadeRef.current = null;
-        }
-      }, 30);
+    if (engineRef.current && !engineRef.current.paused && !engineRef.current.ended) {
+      engineRef.current.fadeOut(260);
     }
 
     exitTimerRef.current = window.setTimeout(() => {
       stopFilmImmediately();
     }, 520);
-  }, [prefersReducedMotion, stopFilmImmediately]);
+  }, [clearFilmTimers, prefersReducedMotion, stopFilmImmediately]);
+
+  const handleExitFilmRef = useRef(handleExitFilm);
+  handleExitFilmRef.current = handleExitFilm;
+
+  const handleStartFilm = useCallback(() => {
+    if (isWatchingFilmRef.current) return;
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    const engine = ensureEngine();
+    warmFilmAssets();
+    clearFilmTimers();
+    isWatchingFilmRef.current = true;
+    setActiveChapterIdx(0);
+    setIsInClosingPitch(false);
+    setFilmMounted(true);
+    setIsWatchingFilm(true);
+
+    engine.setMuted(false);
+    engine.setVolume(1);
+    engine.seek(0, true);
+    filmRef.current?.syncToTime(0);
+  }, [clearFilmTimers, ensureEngine, warmFilmAssets]);
+
+  const handleSelectChapter = useCallback(
+    (chapter: FilmChapter) => {
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const targetSec =
+        chapter.startSec === 0 ? 0 : Math.min(WALKTHROUGH_TOTAL_SEC - 0.5, chapter.startSec + 0.05);
+
+      const engine = ensureEngine();
+      engine.setVolume(1);
+      engine.seek(targetSec, true);
+      filmRef.current?.syncToTime(targetSec);
+    },
+    [ensureEngine]
+  );
+
+  // Listen for natural film completion from the Web Audio + wall-clock engine
+  useEffect(() => {
+    if (!filmMounted) return;
+    const engine = engineRef.current;
+    if (!engine) return;
+    const onEnded = () => handleExitFilmRef.current();
+    engine.addEventListener('ended', onEnded);
+    return () => engine.removeEventListener('ended', onEnded);
+  }, [filmMounted]);
 
   const handleGetStartedFromFilm = useCallback(() => {
     stopFilmImmediately();
@@ -324,9 +219,13 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
   useEffect(() => {
     return () => {
       clearFilmTimers();
-      releaseFilmAudioMemory();
+      if (engineRef.current) {
+        engineRef.current.dispose();
+        engineRef.current = null;
+        audioRef.current = null;
+      }
     };
-  }, [clearFilmTimers, releaseFilmAudioMemory]);
+  }, [clearFilmTimers]);
 
   const brandLockupVisible = !isWatchingFilm || isInClosingPitch;
   const activeFeature = FEATURES[activeFeatureIdx];
@@ -340,25 +239,6 @@ export const LandingView: React.FC<LandingViewProps> = ({ onGetStarted, onSignIn
           : 'min-h-[100dvh] overflow-x-hidden bg-[#090A0D]'
       }`}
     >
-      {/* On-demand hidden audio clock — 0 bytes loaded or held in RAM until Watch Film intent */}
-      <audio
-        ref={audioRef}
-        preload="none"
-        onLoadedMetadata={(e) => flushPendingSeekAndPlay(e.currentTarget)}
-        onCanPlay={(e) => flushPendingSeekAndPlay(e.currentTarget)}
-        onError={(e) => {
-          const el = e.currentTarget;
-          if (!isWatchingFilmRef.current) return;
-          const curr = el.getAttribute('src') || '';
-          if (curr.startsWith('blob:')) {
-            cachedBlobUrlRef.current = null;
-            el.src = WALKTHROUGH_AUDIO_URL;
-            el.load();
-          }
-        }}
-        onEnded={handleExitFilm}
-        className="hidden"
-      />
 
       {/* Layer 1: Atmospheric monochrome landing backdrop */}
       <motion.div

@@ -464,3 +464,69 @@ export function releaseMediaBlobUrl(url: string): void {
 
   mediaRevokeTimers.set(url, timerId);
 }
+
+const mediaBufferInflight = new Map<string, Promise<ArrayBuffer | null>>();
+
+/**
+ * Fetches an opaque binary media asset (e.g. /api/walkthrough/track) into Cache Storage
+ * and returns a fresh ArrayBuffer copy ready for Web Audio API decodeAudioData.
+ * Completely bypasses HTML <audio>/<video> elements and media MIME sniffing (immune to IDM).
+ */
+export async function fetchCachedMediaBuffer(url: string): Promise<ArrayBuffer | null> {
+  if (typeof window === 'undefined') return null;
+
+  const existing = mediaBufferInflight.get(url);
+  if (existing) {
+    const shared = await existing;
+    return shared ? shared.slice(0) : null;
+  }
+
+  const loader = (async (): Promise<ArrayBuffer | null> => {
+    try {
+      let response: Response | undefined;
+
+      if ('caches' in window) {
+        try {
+          const cache = await window.caches.open(MEDIA_CACHE_NAME);
+          const matched = await cache.match(url);
+          if (matched && matched.ok) {
+            response = matched;
+          } else {
+            const fetched = await fetch(url, {
+              method: 'GET',
+              cache: 'force-cache',
+              headers: { Accept: 'application/octet-stream' },
+            });
+            if (fetched.ok) {
+              await cache.put(url, fetched.clone()).catch(() => {});
+              response = fetched;
+            }
+          }
+        } catch {
+          // Fall through to direct fetch
+        }
+      }
+
+      if (!response) {
+        const fetched = await fetch(url, {
+          method: 'GET',
+          cache: 'force-cache',
+          headers: { Accept: 'application/octet-stream' },
+        });
+        if (!fetched.ok) return null;
+        response = fetched;
+      }
+
+      return await response.arrayBuffer();
+    } catch {
+      return null;
+    } finally {
+      mediaBufferInflight.delete(url);
+    }
+  })();
+
+  mediaBufferInflight.set(url, loader);
+  const result = await loader;
+  return result ? result.slice(0) : null;
+}
+

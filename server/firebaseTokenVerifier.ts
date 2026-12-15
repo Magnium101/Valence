@@ -109,8 +109,12 @@ export async function verifyFirebaseIdToken(token: string): Promise<VerifiedFire
   const payload = decodeBase64UrlJson<FirebaseJwtPayload>(payloadB64);
   if (!header || !payload) return null;
 
-  // Enforce RS256 strictly (blocks alg=none and symmetric key confusion attacks)
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || header.kid.length === 0) {
+  // Enforce RS256 strictly and constrain kid format (blocks alg=none, key confusion, and prototype-key lookup)
+  if (
+    header.alg !== 'RS256' ||
+    typeof header.kid !== 'string' ||
+    !/^[a-zA-Z0-9_-]{4,128}$/.test(header.kid)
+  ) {
     return null;
   }
 
@@ -122,20 +126,22 @@ export async function verifyFirebaseIdToken(token: string): Promise<VerifiedFire
     payload.iss !== expectedIssuer ||
     typeof payload.sub !== 'string' ||
     !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.sub) ||
+    (payload.user_id !== undefined && payload.user_id !== payload.sub) ||
     typeof payload.exp !== 'number' ||
     payload.exp <= nowSec ||
     typeof payload.iat !== 'number' ||
     payload.iat > nowSec + 300 ||
-    (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300)
+    typeof payload.auth_time !== 'number' ||
+    payload.auth_time > nowSec + 300
   ) {
     return null;
   }
 
   let certs = await getGooglePublicCerts(false);
-  let certPem = certs[header.kid];
+  let certPem = Object.prototype.hasOwnProperty.call(certs, header.kid) ? certs[header.kid] : '';
   if (!certPem) {
     certs = await getGooglePublicCerts(true);
-    certPem = certs[header.kid];
+    certPem = Object.prototype.hasOwnProperty.call(certs, header.kid) ? certs[header.kid] : '';
   }
   if (!certPem) {
     return null;
