@@ -16,7 +16,7 @@ export function getGeminiClient(): GoogleGenAI | null {
       apiKey: process.env.GEMINI_API_KEY,
       httpOptions: {
         headers: {
-          'User-Agent': 'aistudio-build',
+          'User-Agent': 'valence-assurance',
         },
       },
     });

@@ -1,4 +1,4 @@
-# Valence Security Specification (Phase 0 TDD)
+# Valence Security Specification
 
 ## 1. Data Invariants
 

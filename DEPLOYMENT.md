@@ -19,7 +19,7 @@ Think of your project like a bank vault:
 Before deploying, grab these two free credentials and keep them ready in a notepad (never commit them to Git):
 
 ### A. Free Google Gemini API Key
-1. Go to [Google AI Studio](https://aistudio.google.com/apikey).
+1. Go to [Google Gemini API Keys](https://aistudio.google.com/apikey).
 2. Click **Create API key** and copy it.
 
 ### B. Free 16-Letter Gmail App Password (for 6-Digit Email OTPs)
